@@ -13,10 +13,11 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="robots" content="noindex,nofollow">
 <title>Le Portier N°35 – Wochenzentrale</title>
+<script>try{const t=localStorage.getItem('lp-theme');if(t=='light'||t=='dark')document.documentElement.dataset.theme=t}catch(e){}</script>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 <style>
 #main{padding-bottom:84px}
-#helpfab{position:fixed;right:16px;bottom:calc(16px + env(safe-area-inset-bottom));z-index:900;width:46px;height:46px;border-radius:50%;border:0;background:var(--acc);color:#fff;font-size:22px;font-weight:700;box-shadow:0 4px 14px rgba(0,0,0,.25);cursor:pointer}
+#helpfab{position:fixed;right:16px;bottom:calc(16px + env(safe-area-inset-bottom));z-index:900;width:46px;height:46px;border-radius:50%;border:0;background:var(--acc);color:var(--onacc);font-size:22px;font-weight:700;box-shadow:0 4px 14px rgba(0,0,0,.25);cursor:pointer}
 #tour{position:fixed;inset:0;z-index:1000}
 #tour .spot{position:fixed;border-radius:12px;box-shadow:0 0 0 9999px rgba(20,18,15,.62);transition:all .3s ease;pointer-events:none;outline:3px solid var(--acc)}
 #tour .spot.none{left:50%!important;top:40%!important;width:0!important;height:0!important;outline:0}
@@ -25,7 +26,11 @@
 #tour .tc h3{margin:6px 0 6px;font-size:18px}#tour .tc p{margin:0 0 12px;line-height:1.45}
 #tour .dots{display:flex;gap:6px;align-items:center}#tour .dots i{width:9px;height:9px;border-radius:50%;background:var(--line)}#tour .dots i.on{background:var(--acc)}#tour .dots span{margin-left:auto;font-size:12px;color:var(--mut)}
 #tour .tb{display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end}#tour .tb .sk{margin-right:auto}
-:root{--bg:#f4f2ee;--card:#fff;--ink:#1c1b19;--mut:#6f6a62;--line:#e3dfd7;--acc:#8a6a2f;--accbg:#f3ead8;--red:#b3261e;--redbg:#fbe9e7;--grn:#1f7a4a;--grnbg:#e4f3ea;--amb:#9a6200;--ambbg:#fdf0d5;--blu:#1f5fa8;--blubg:#e4eefa;--side:#1c1b19}
+:root,.pdfx{color-scheme:light;--bg:#f4f2ee;--card:#fff;--ink:#1c1b19;--mut:#6f6a62;--line:#e3dfd7;--acc:#8a6a2f;--onacc:#fff;--accbg:#f3ead8;--red:#b3261e;--redbg:#fbe9e7;--grn:#1f7a4a;--grnbg:#e4f3ea;--amb:#9a6200;--ambbg:#fdf0d5;--blu:#1f5fa8;--blubg:#e4eefa;--side:#1c1b19;--inbg:#fff;--inln:#cfc9bd;--hov:#faf8f4;--soft:#eee;--softink:#555;--notebd:#ecd9a8;--noteink:#5c4300;--noteredbd:#f1c4bf;--noteredink:#7a1b15}
+/* Dunkelmodus: folgt automatisch dem Gerät, ausser im Menü fest auf Hell/Dunkel gestellt */
+@media(prefers-color-scheme:dark){:root:not([data-theme=light]){color-scheme:dark;--bg:#161513;--card:#211f1c;--ink:#ece8e1;--mut:#a39d93;--line:#36322c;--acc:#c9a05a;--onacc:#1c1b19;--accbg:#3a3020;--red:#f2857b;--redbg:#3b201d;--grn:#62c48f;--grnbg:#16301f;--amb:#e3aa45;--ambbg:#33290f;--blu:#86b6ee;--blubg:#182739;--side:#0f0e0d;--inbg:#1a1917;--inln:#4a453d;--hov:#2a2824;--soft:#33302b;--softink:#cfc9bd;--notebd:#5a4a20;--noteink:#f0d9a0;--noteredbd:#6a2a24;--noteredink:#f5c2bc}}
+:root[data-theme=dark]{color-scheme:dark;--bg:#161513;--card:#211f1c;--ink:#ece8e1;--mut:#a39d93;--line:#36322c;--acc:#c9a05a;--onacc:#1c1b19;--accbg:#3a3020;--red:#f2857b;--redbg:#3b201d;--grn:#62c48f;--grnbg:#16301f;--amb:#e3aa45;--ambbg:#33290f;--blu:#86b6ee;--blubg:#182739;--side:#0f0e0d;--inbg:#1a1917;--inln:#4a453d;--hov:#2a2824;--soft:#33302b;--softink:#cfc9bd;--notebd:#5a4a20;--noteink:#f0d9a0;--noteredbd:#6a2a24;--noteredink:#f5c2bc}
+.pdfx{background:#fff;color:#1c1b19}
 *{box-sizing:border-box}
 body{margin:0;font:15px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;background:var(--bg);color:var(--ink)}
 h1{font-size:22px;margin:0 0 4px}h2{font-size:16px;margin:0 0 10px}h3{font-size:14px;margin:0 0 6px}
@@ -43,25 +48,25 @@ main{flex:1;padding:22px;min-width:0;max-width:1250px}
 .kpi .v{font-size:22px;font-weight:700;margin-top:4px}.kpi .l{font-size:12px;color:var(--mut);text-transform:uppercase;letter-spacing:.4px}
 .cols{display:grid;gap:12px;grid-template-columns:repeat(auto-fit,minmax(320px,1fr))}
 table{width:100%;border-collapse:collapse}th{font-size:12px;text-align:left;color:var(--mut);font-weight:600;padding:6px 8px;border-bottom:1px solid var(--line)}
-td{padding:8px;border-bottom:1px solid var(--line);vertical-align:top}tr.click{cursor:pointer}tr.click:hover{background:#faf8f4}
+td{padding:8px;border-bottom:1px solid var(--line);vertical-align:top}tr.click{cursor:pointer}tr.click:hover{background:var(--hov)}
 .tw{overflow-x:auto}
 .b{display:inline-block;font-size:12px;padding:2px 8px;border-radius:99px;white-space:nowrap}
-.b.offen{background:var(--blubg);color:var(--blu)}.b.in_bearbeitung{background:var(--ambbg);color:var(--amb)}.b.erledigt{background:var(--grnbg);color:var(--grn)}.b.wartet{background:#ececec;color:#555}.b.zu_pruefen{background:var(--redbg);color:var(--red)}
-.b.p1{background:var(--red);color:#fff}.b.p2{background:var(--accbg);color:var(--acc)}.b.p3{background:#eee;color:#555}.b.g{background:#eee;color:#555}
+.b.offen{background:var(--blubg);color:var(--blu)}.b.in_bearbeitung{background:var(--ambbg);color:var(--amb)}.b.erledigt{background:var(--grnbg);color:var(--grn)}.b.wartet{background:var(--soft);color:var(--softink)}.b.zu_pruefen{background:var(--redbg);color:var(--red)}
+.b.p1{background:#b3261e;color:#fff}.b.p2{background:var(--accbg);color:var(--acc)}.b.p3{background:var(--soft);color:var(--softink)}.b.g{background:var(--soft);color:var(--softink)}
 .bar{display:flex;gap:8px;flex-wrap:wrap;margin:10px 0;align-items:center}
-input,select,textarea{font:inherit;padding:7px 9px;border:1px solid #cfc9bd;border-radius:8px;background:#fff;color:var(--ink);max-width:100%}
+input,select,textarea{font:inherit;padding:7px 9px;border:1px solid var(--inln);border-radius:8px;background:var(--inbg);color:var(--ink);max-width:100%}
 textarea{width:100%;min-height:70px}
-button.btn{font:inherit;padding:7px 12px;border-radius:8px;border:1px solid var(--acc);background:var(--acc);color:#fff;cursor:pointer}
-button.btn.sec{background:#fff;color:var(--acc)}button.btn.xs{padding:3px 8px;font-size:12px}
-dialog{border:none;border-radius:14px;padding:0;width:min(680px,94vw);max-height:92vh}dialog::backdrop{background:rgba(0,0,0,.45)}
+button.btn{font:inherit;padding:7px 12px;border-radius:8px;border:1px solid var(--acc);background:var(--acc);color:var(--onacc);cursor:pointer}
+button.btn.sec{background:var(--inbg);color:var(--acc)}button.btn.xs{padding:3px 8px;font-size:12px}
+dialog{background:var(--card);color:var(--ink);border:none;border-radius:14px;padding:0;width:min(680px,94vw);max-height:92vh}dialog::backdrop{background:rgba(0,0,0,.45)}
 dialog form{padding:18px}.fg{display:grid;grid-template-columns:1fr 1fr;gap:10px}.fg label{display:flex;flex-direction:column;font-size:12px;color:var(--mut);gap:3px}.fg .w{grid-column:1/-1}
 .fg input,.fg select{width:100%}
-.note{background:var(--ambbg);border:1px solid #ecd9a8;color:#5c4300;padding:10px 12px;border-radius:10px;margin:10px 0;font-size:14px}
-.note.red{background:var(--redbg);border-color:#f1c4bf;color:#7a1b15}
+.note{background:var(--ambbg);border:1px solid var(--notebd);color:var(--noteink);padding:10px 12px;border-radius:10px;margin:10px 0;font-size:14px}
+.note.red{background:var(--redbg);border-color:var(--noteredbd);color:var(--noteredink)}
 #toast{position:fixed;bottom:18px;left:50%;transform:translateX(-50%);background:#222;color:#fff;padding:10px 16px;border-radius:10px;display:none;z-index:99;max-width:90vw}
 .login{max-width:380px;margin:9vh auto;padding:0 16px}.login .card>*{width:100%;margin-bottom:10px}
 .week{display:grid;grid-template-columns:repeat(7,minmax(120px,1fr));gap:8px;overflow-x:auto}
-.day{background:#fff;border:1px solid var(--line);border-radius:10px;padding:8px;min-height:120px}.day.today{border-color:var(--acc);box-shadow:0 0 0 1px var(--acc)}
+.day{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:8px;min-height:120px}.day.today{border-color:var(--acc);box-shadow:0 0 0 1px var(--acc)}
 .day .d{font-size:12px;color:var(--mut);margin-bottom:6px}.ev{font-size:12px;background:var(--accbg);border-radius:6px;padding:4px 6px;margin-bottom:4px;cursor:pointer}.ev.rec{background:var(--blubg)}.ev.cal{background:var(--grnbg);cursor:default}
 .chart{display:flex;align-items:flex-end;gap:10px;height:150px;padding-top:8px}.chart .m{flex:1;display:flex;flex-direction:column;align-items:center;gap:4px;min-width:38px}
 .chart .bars{display:flex;align-items:flex-end;gap:3px;height:120px}.chart .bars i{width:14px;display:block;border-radius:3px 3px 0 0}.chart .in{background:var(--grn)}.chart .out{background:var(--red)}
@@ -150,7 +155,7 @@ async function boot(){
   const {data:m}=await sb.from('lp_members').select('role,display_name').eq('user_id',S.user.id).maybeSingle();
   if(!m||m.role==='pending')return pendingView(m);
   S.role=m.role;S.name=m.display_name||S.user.email;
-  if(bestOnly()){await load();shell();location.hash='#bestellungen';route();tourAuto();setInterval(async()=>{if(dlg.open||/INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName||''))return;await load();route()},60000);return}
+  if(bestOnly()){await load();shell();location.hash='#bestellungen';route();tourAuto();setInterval(()=>{if(!document.hidden)liveRefresh()},60000);return}
   await load();shell();route();live();tourAuto();autoMail();autoBexio();setInterval(autoBexio,1800000);setInterval(autoMail,120000);calLoad(true);setInterval(()=>calLoad(true),900000);
 }
 function pendingView(m){
@@ -160,10 +165,20 @@ function pendingView(m){
   <button class="btn sec" onclick="logout()">Abmelden</button></div></div>`;
   if(!m)$('#pb').onclick=async()=>{const n=$('#pn').value.trim();if(!n)return toast('Bitte Namen eintragen',1);const {error}=await sb.from('lp_members').insert({user_id:S.user.id,role:'pending',display_name:n});if(error)return fail(error);try{await sb.functions.invoke('lp-notify',{body:{action:'zugang'}})}catch(e){}boot()};
 }
+/* Gerade beschäftigt? (Dialog offen, Eingabefeld aktiv, Tour läuft, Hintergrundarbeit) → dann nichts neu zeichnen */
+const busy=()=>!!(S.autoBusy||dlg.open||document.getElementById('tour')||/INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName||''));
+/* Vor Kurzem etwas eingetippt (auch ausserhalb von Dialogen, z. B. Bestellrechner)? */
+document.addEventListener('input',()=>S.typedAt=Date.now(),true);
+const typedRecently=(ms=600000)=>S.typedAt&&Date.now()-S.typedAt<ms;
+async function liveRefresh(){if(busy()||typedRecently(120000))return;S.dirty=false;await load();route()}
 function live(){
   sb.channel('lp-live').on('postgres_changes',{event:'INSERT',schema:'public',table:'lp_changes'},()=>S.dirty=true).on('postgres_changes',{event:'INSERT',schema:'public',table:'lp_comments'},()=>S.dirty=true).subscribe();
-  setInterval(async()=>{if(!S.dirty||S.autoBusy||dlg.open||/INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName||''))return;S.dirty=false;await load();route()},2500);
+  setInterval(()=>{if(S.dirty&&!document.hidden)liveRefresh()},2500);
+  /* Sicherheitsnetz, falls die Live-Verbindung abreisst (z. B. Handy im Standby): alle 3 Minuten und beim Zurückkehren in die App */
+  setInterval(()=>{if(!document.hidden&&Date.now()-(S.loadedAt||0)>170000)liveRefresh()},60000);
 }
+document.addEventListener('visibilitychange',()=>{if(!document.hidden&&S.role&&Date.now()-(S.loadedAt||0)>30000)liveRefresh()});
+window.addEventListener('online',()=>{if(S.role)liveRefresh()});
 const nameOf=id=>id?(S.members.find(m=>m.user_id===id)?.display_name||(id===S.user.id?S.name:'Benutzer')):'System / ChatGPT';
 const mine=r=>{const n=(S.name||'').split(/[\s@]/)[0];return n.length>1&&new RegExp('(^|[^\\p{L}])'+n.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')+'($|[^\\p{L}])','iu').test(r.responsible||'')};
 function loginView(msg){
@@ -181,6 +196,7 @@ sb.auth.onAuthStateChange(async ev=>{if(ev==='PASSWORD_RECOVERY'){const p=prompt
 /* Supabase liefert höchstens 1000 Zeilen pro Abfrage → grosse Tabellen seitenweise laden */
 async function all(mk){let out=[];for(let f=0;;f+=1000){const r=await mk().range(f,f+999);if(r.error)return {error:r.error,data:out};out=out.concat(r.data||[]);if(!r.data||r.data.length<1000)return {data:out}}}
 async function load(){
+  S.loadedAt=Date.now();
   if(bestOnly()){const r=await all(()=>sb.from('lp_records').select('*').order('created_at',{ascending:false}).order('id'));if(r.error)fail(r.error);S.records=r.data||[];S.members=[];S.tx=[];S.docs=[];S.bx=[];return}
   const q=[all(()=>sb.from('lp_records').select('*').order('due_date',{nullsFirst:false}).order('id')),sb.from('lp_recurring').select('*').order('next_due'),all(()=>sb.from('lp_documents').select(DC).order('file_name').order('library_file_id')),
     all(()=>sb.from('lp_bank_tx').select('*').order('booking_date',{ascending:false}).order('id')),sb.from('lp_bank_balance').select('*').order('as_of',{ascending:false}).limit(12),
@@ -198,8 +214,13 @@ const NAV=[['uebersicht','Übersicht'],['aufgaben','Aufgaben'],['rechnungen','Re
 function shell(){
   const hf=document.getElementById('helpfab');if(hf)hf.style.display='';
   root.innerHTML=`<div id="app"><nav><div class="brand"><img src="icon-180.png" alt=""><div>Le Portier N°35<span>Wochenzentrale</span></div></div>${NAV.filter(([k])=>!bestOnly()||k==='bestellungen').map(([k,l])=>`<a href="#${k}" data-k="${k}">${l}</a>`).join('')}
-  <div class="who">${esc(S.name)} · ${esc({admin:'Admin',editor:'Bearbeiter',viewer:'Nur lesen',partner:'Partner (nur ansehen)',bestellung:'Bestellungen'}[S.role])}<br><button onclick="appUpdate()" title="Neueste Version laden">↻ Aktualisieren</button> <button onclick="logout()">Abmelden</button></div></nav><main id="main"></main></div>`;
+  <div class="who">${esc(S.name)} · ${esc({admin:'Admin',editor:'Bearbeiter',viewer:'Nur lesen',partner:'Partner (nur ansehen)',bestellung:'Bestellungen'}[S.role])}<br><button onclick="appUpdate()" title="Neueste Version laden">↻ Aktualisieren</button> <button id="thbtn" onclick="themeNext()" title="Farbschema: Automatisch (wie Gerät) / Hell / Dunkel">${themeLabel()}</button> <button onclick="logout()">Abmelden</button></div></nav><main id="main"></main></div>`;
 }
+/* Farbschema: automatisch wie das Gerät, oder fest Hell/Dunkel (pro Gerät gemerkt) */
+const themeGet=()=>{try{return localStorage.getItem('lp-theme')||'auto'}catch(e){return 'auto'}};
+const themeLabel=()=>({auto:'◐ Auto',light:'☀ Hell',dark:'☾ Dunkel'}[themeGet()]);
+function themeNext(){const n={auto:'light',light:'dark',dark:'auto'}[themeGet()];try{n==='auto'?localStorage.removeItem('lp-theme'):localStorage.setItem('lp-theme',n)}catch(e){}
+  n==='auto'?delete document.documentElement.dataset.theme:document.documentElement.dataset.theme=n;const b=$('#thbtn');if(b)b.textContent=themeLabel();toast('Farbschema: '+{auto:'automatisch wie Gerät',light:'hell',dark:'dunkel'}[n])}
 window.onhashchange=()=>S.role&&route();
 function route(){
   const k=bestOnly()?'bestellungen':(location.hash.slice(1)||'uebersicht');document.querySelectorAll('nav a').forEach(a=>a.classList.toggle('on',a.dataset.k===k));
@@ -305,15 +326,29 @@ async function appUpdate(){
   try{if('caches' in window)for(const k of await caches.keys())await caches.delete(k);if(navigator.serviceWorker)for(const r of await navigator.serviceWorker.getRegistrations())if(!/\/sw\.js$/.test(r.active?.scriptURL||r.installing?.scriptURL||''))await r.unregister()}catch(e){}
   location.replace(location.pathname+'?v='+Date.now()+location.hash);
 }
-/* Prüfen, ob eine neue Version online ist (beim Zurückkehren in die App und alle 5 Minuten) */
+/* Neue Version online? Prüfen beim Zurückkehren in die App und jede Minute.
+   Ist gerade nichts offen (kein Dialog, nichts eingetippt), lädt sich die App selbst neu; sonst erscheint ein Hinweis und es wird später erneut versucht. */
 const verHash=t=>{let h=0;for(let i=0;i<t.length;i++)h=(h*31+t.charCodeAt(i))|0;return h};
+/* Günstige Vorprüfung per HEAD (ETag/Last-Modified); nur wenn sich die ändert, wird die Seite geladen und der Inhalt verglichen */
+const verUrl=()=>location.pathname+'?check='+Date.now();
+async function verHead(){try{const r=await fetch(verUrl(),{method:'HEAD',cache:'no-store'});return r.ok?(r.headers.get('etag')||r.headers.get('last-modified')||''):''}catch(e){return ''}}
+const verBody=async()=>verHash(await (await fetch(verUrl(),{cache:'no-store'})).text());
 async function verCheck(){
-  try{const t=await (await fetch(location.pathname+'?check='+Date.now(),{cache:'no-store'})).text(),h=verHash(t);
-    if(S.ver==null){S.ver=h;return}
-    if(h!==S.ver&&!$('#upd-bar')){const b=document.createElement('div');b.id='upd-bar';b.style.cssText='position:fixed;left:50%;transform:translateX(-50%);bottom:calc(16px + env(safe-area-inset-bottom));background:#1c1b19;color:#fff;padding:10px 14px;border-radius:12px;z-index:100;display:flex;gap:10px;align-items:center;box-shadow:0 4px 16px rgba(0,0,0,.3);max-width:92vw';
-      b.innerHTML='<span>Neue Version der Wochenzentrale verfügbar</span><button class="btn xs" onclick="appUpdate()">Aktualisieren</button>';document.body.appendChild(b)}}catch(e){}
+  if(S.verNew){verApply();return}
+  try{
+    if(S.ver==null){S.verH=await verHead();S.ver=await verBody();return}
+    const h=await verHead();if(h&&h===S.verH)return;
+    const v=await verBody();S.verH=h;if(v!==S.ver){S.verNew=true;verApply()}
+  }catch(e){}
 }
-verCheck();setInterval(verCheck,300000);document.addEventListener('visibilitychange',()=>{if(!document.hidden)verCheck()});
+function verApply(){
+  const safe=!busy()&&!typedRecently();
+  if(safe){toast('Neue Version – wird geladen …');setTimeout(appUpdate,800);return}
+  if(!$('#upd-bar')){const b=document.createElement('div');b.id='upd-bar';b.style.cssText='position:fixed;left:50%;transform:translateX(-50%);bottom:calc(16px + env(safe-area-inset-bottom));background:#1c1b19;color:#fff;padding:10px 14px;border-radius:12px;z-index:100;display:flex;gap:10px;align-items:center;box-shadow:0 4px 16px rgba(0,0,0,.3);max-width:92vw';
+    b.innerHTML='<span>Neue Version verfügbar – lädt automatisch, sobald nichts mehr offen ist</span><button class="btn xs" onclick="appUpdate()">Jetzt</button>';document.body.appendChild(b)}
+}
+verCheck();setInterval(verCheck,60000);document.addEventListener('visibilitychange',()=>{if(!document.hidden)verCheck()});
+dlg.addEventListener('close',()=>{if(S.verNew)setTimeout(verCheck,1500)});
 /* Tabellen fürs Handy vorbereiten: jede Zelle bekommt den Spaltennamen als data-label.
    Tabellen mit weniger als 4 Spalten bleiben normale Tabellen. */
 function cards(el=document){

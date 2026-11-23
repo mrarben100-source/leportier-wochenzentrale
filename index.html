@@ -735,7 +735,7 @@ function ordConfirm(){if(!confirm('Alle Preise als bestätigt markieren?\n\nNur 
 // Kasse (BF-POS): echter Verkaufsumsatz pro Party inkl. Bar, seit Oktober 2026.
 const UMK={karten:'Karten & TWINT',tickets:'Tickets (Eventfrog)',bar:'Bar eingezahlt',sponsoring:'Sponsoring',diverses:'Vermietung & Diverses'};
 function umsKat(t){if(t.review_state==='duplikat'||!(+t.amount_chf>0)||konto(t)!=='GmbH')return null;const c=t.category||'unkategorisiert',d=t.description||'';
-  if(c==='Karten- und Onlineeinnahmen')return /eventfrog/i.test(d)?'tickets':'karten';if(c==='Bareinzahlung')return 'bar';if(c==='Sponsoring')return 'sponsoring';
+  if(c==='Karten- und Onlineeinnahmen')return /eventfrog/i.test(d)?'tickets':'karten';if(c==='Bareinzahlung')return 'bar';if(c==='Sponsoring')return 'sponsoring';if(c==='Vermietung'||c==='Event-Einnahmen')return 'diverses';
   if(c==='unkategorisiert'&&!/primevibes|storno|faber home|apfelkiste/i.test(d))return 'diverses';return null}
 function umsBox(jahr){
   let T=S.tx.filter(t=>(!jahr||t.booking_date.startsWith(jahr))).map(t=>({t,k:umsKat(t)})).filter(x=>x.k),M2={},sum={};

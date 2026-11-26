@@ -1489,8 +1489,8 @@ const tMin=t=>{if(!t)return null;const [h,m]=String(t).split(':').map(Number);re
 const stBrutto=(a,b)=>{const i=tMin(a),o=tMin(b);if(i===null||o===null)return null;let d=o-i;if(d<0)d+=1440;return d>1200?null:d};
 const stPause=(b,p)=>p!=null&&p>0?p:b>=540?60:b>=420?30:b>=330?15:0;
 /* L-GAV Bildungs- und Vollzugskostenbeitrag (Art. 35 lit. h L-GAV): Mitarbeiteranteil CHF 99/Jahr, bzw. CHF 49.50 bei Pensum unter 50 %
-   (unter ~91 h im Monat) oder Anstellung unter 6 Monaten. Dezember 2026: einmalig der Jahresbeitrag 2026, ab Januar 2027 monatlich (CHF 8.25 / 4.13). */
-function lgavAbzug(monat,h){if(!monat||!(h>0)||monat<'2026-12')return 0;const voll=h>91;return monat==='2026-12'?(voll?99:49.5):(voll?8.25:4.13)}
+   (unter ~91 h im Monat) oder Anstellung unter 6 Monaten. November 2026: einmalig der Jahresbeitrag 2026, ab Dezember 2026 monatlich (CHF 8.25 / 4.13). */
+function lgavAbzug(monat,h){if(!monat||!(h>0)||monat<'2026-11')return 0;const voll=h>91;return monat==='2026-11'?(voll?99:49.5):(voll?8.25:4.13)}
 function calcLohn(ma,stamps,monat){
   const vn=(ma.vorname||'').toLowerCase().trim(),mine=stamps.filter(s=>(s.name||'').toLowerCase()===vn);let min=0,offen=0;
   mine.forEach(s=>{const b=stBrutto(s.in_time,s.out_time);if(b>0)min+=b-stPause(b,s.pause_min);else offen++});
@@ -1512,7 +1512,7 @@ function stShow(){
   ${rows.map((r,i)=>{const doc=S.docs.find(x=>x.library_file_id==='lohn_'+d.monat+'_'+r.ma.id);return `<tr><td>${esc(r.ma.vorname)} ${esc(r.ma.nachname||'')}${r.l.isB?' <span class="b g">Quellensteuer '+r.l.qs.toFixed(2)+'%</span>':''}${r.l.offen?'<div class="sm" style="color:var(--red)">'+r.l.offen+' Einsatz ohne Ausstempeln – nicht gezählt</div>':''}</td><td class="r">${r.l.einsaetze}</td><td class="num r">${r.l.h.toFixed(2)}</td><td class="num r">${r.l.satz.toFixed(2)}</td><td class="num r">${chf(r.l.brutto)}</td><td class="num r">${chf(r.l.abz)}</td><td class="num r"><b>${chf(r.l.netto)}</b></td><td style="white-space:nowrap"><button class="btn xs" onclick="lohnPdf(${r.ma.id})">${doc?'Neu erstellen':'Abrechnung erstellen'}</button>${doc?` <button class="btn xs sec" onclick="docOpen(${S.docs.indexOf(doc)})">Ansehen</button>`:''}</td></tr>`}).join('')}
   <tr><td><b>Total ${MON[mo-1]} ${y}</b></td><td></td><td class="num r"><b>${sum('h').toFixed(2)}</b></td><td></td><td class="num r"><b>${chf(sum('brutto'))}</b></td><td class="num r"><b>${chf(sum('abz'))}</b></td><td class="num r"><b>${chf(sum('netto'))}</b></td><td><button class="btn xs sec" onclick="lohnAlle()">Alle erstellen</button></td></tr></table></div>`:'<p class="mut sm">Keine Stempelzeiten in diesem Monat.</p>'}
   ${fremd.length?`<div class="note sm">Stempelzeiten ohne Mitarbeiter-Stammdaten (keine Abrechnung möglich): ${fremd.map(esc).join(', ')}</div>`:''}
-  <p class="sm mut">Berechnung wie in der Stempeluhr-Admin-App: Ansatz CHF ${LOHN.satz} (Alicia, Tuana CHF ${LOHN.satzPremium}), Ferien ${LOHN.ferien}%, Feiertage ${LOHN.feiertag}%, 13. Monatslohn ${LOHN.dm}%, AHV ${LOHN.ahv}%, ALV ${LOHN.alv}%, KTG ${LOHN.ktg}%, Quellensteuer nur bei B-Ausweis. L-GAV-Vollzugskostenbeitrag (Art. 35 lit. h): Dezember 2026 einmalig CHF 49.50 bzw. CHF 99 (über 91 h im Monat), ab 2027 monatlich CHF 4.13 bzw. 8.25. Die Abrechnung wird als PDF im Archiv unter «Lohnabrechnungen» abgelegt. Es wird nichts ausbezahlt. «Neu erstellen» ersetzt die Abrechnung desselben Monats (z. B. Zwischenstand jetzt, definitiv Ende Monat); es entsteht kein Doppel.</p>`;
+  <p class="sm mut">Berechnung wie in der Stempeluhr-Admin-App: Ansatz CHF ${LOHN.satz} (Alicia, Tuana CHF ${LOHN.satzPremium}), Ferien ${LOHN.ferien}%, Feiertage ${LOHN.feiertag}%, 13. Monatslohn ${LOHN.dm}%, AHV ${LOHN.ahv}%, ALV ${LOHN.alv}%, KTG ${LOHN.ktg}%, Quellensteuer nur bei B-Ausweis. L-GAV-Vollzugskostenbeitrag (Art. 35 lit. h): November 2026 einmalig der Jahresbeitrag CHF 49.50 bzw. CHF 99 (über 91 h im Monat), ab Dezember 2026 monatlich CHF 4.13 bzw. 8.25. Die Abrechnung wird als PDF im Archiv unter «Lohnabrechnungen» abgelegt. Es wird nichts ausbezahlt. «Neu erstellen» ersetzt die Abrechnung desselben Monats (z. B. Zwischenstand jetzt, definitiv Ende Monat); es entsteht kein Doppel.</p>`;
   const mf=$('#maord');if(mf)mf.outerHTML=maOrdner();
 }
 async function ensureJsPdf(){if(window.jspdf)return;await new Promise((ok,no)=>{const s=document.createElement('script');s.src='https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js';s.onload=ok;s.onerror=()=>no(new Error('PDF-Modul konnte nicht geladen werden'));document.head.appendChild(s)})}
@@ -1536,7 +1536,7 @@ async function lohnPdf(maId,quiet){
     yy+=10;B(1);T('Abzüge Arbeitnehmer',L);line();B(0);
     row('AHV/IV/EO '+f(LOHN.ahv)+'%',f(LOHN.ahv)+'%','','-CHF '+f(l.ahv));row('ALV '+f(LOHN.alv)+'%',f(LOHN.alv)+'%','','-CHF '+f(l.alv));row('KTG '+f(LOHN.ktg)+'%',f(LOHN.ktg)+'%','','-CHF '+f(l.ktg));
     if(l.isB)row('Quellensteuer Tarif A0N ('+f(l.qs)+'%)',f(l.qs)+'%','','-CHF '+f(l.qst));
-    if(l.lgav)row(d.monat==='2026-12'?'L-GAV Vollzugskostenbeitrag Jahr 2026':'L-GAV Vollzugskostenbeitrag',l.h>91?'CHF 99/Jahr':'CHF 49.50/Jahr','','-CHF '+f(l.lgav));line();
+    if(l.lgav)row(d.monat==='2026-11'?'L-GAV Vollzugskostenbeitrag Jahr 2026':'L-GAV Vollzugskostenbeitrag',l.h>91?'CHF 99/Jahr':'CHF 49.50/Jahr','','-CHF '+f(l.lgav));line();
     row('Total Abzüge','','','-CHF '+f(l.abz),1);
     yy+=10;doc.setFontSize(12);B(1);T('Nettolohn',L);T('CHF '+f(l.netto),R,{align:'right'});doc.setFontSize(9);
     yy+=14;B(1);T('Stunden-Übersicht',L);line();B(0);yy+=7;T('Gearbeitete Netto-Stunden',L);T(f(l.h)+' h',R,{align:'right'});

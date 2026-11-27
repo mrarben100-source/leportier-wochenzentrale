@@ -266,7 +266,7 @@ function helpOpen(){const k=bestOnly()?'bestellungen':(location.hash.slice(1)||'
   dlg.innerHTML=`<form method="dialog"><h2>❓ ${esc(name)}</h2>${L.length?`<ol style="padding-left:20px;line-height:1.5">${L.map(t=>`<li style="margin-bottom:6px">${esc(t)}</li>`).join('')}</ol>`:'<p class="mut">Für diese Seite gibt es noch keine Tipps.</p>'}
    <div class="bar"><button class="btn sec">Schliessen</button><button class="btn" type="button" onclick="dlg.close();tourStart()">Tour nochmal starten 🚀</button></div></form>`;dlg.showModal()}
 /* ---------- Push-Mitteilungen (Web Push, ohne Telefonnummer) ---------- */
-const PUSHT={anfragen:'Neue Anfragen, Clubmiete, Offerten',mahnungen:'Mahnungen',rechnungen:'Neue Rechnungen aus Mails'};
+const PUSHT={mails:'Alle neuen Mails (info@ und contact@)',anfragen:'Neue Anfragen, Clubmiete, Offerten',mahnungen:'Mahnungen',rechnungen:'Neue Rechnungen aus Mails'};
 const pushOk=()=>'serviceWorker' in navigator&&'PushManager' in window&&'Notification' in window;
 const isIOS=()=>/iphone|ipad|ipod/i.test(navigator.userAgent),isStandalone=()=>matchMedia('(display-mode: standalone)').matches||navigator.standalone===true;
 const b64u=s=>{const p='='.repeat((4-s.length%4)%4),b=atob((s+p).replace(/-/g,'+').replace(/_/g,'/'));return Uint8Array.from(b,c=>c.charCodeAt(0))};

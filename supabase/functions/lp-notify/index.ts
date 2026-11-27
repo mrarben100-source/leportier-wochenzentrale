@@ -164,6 +164,12 @@ Deno.serve(async (req) => {
   const cu = Deno.env.get("CONTACT_USER"), cp = Deno.env.get("CONTACT_PASS");
   if (cu && cp) konten.push({ u: cu.trim(), p: cp, pre: "c:", pf: "contact" });
   const since = new Date(Date.now() - 2 * 864e5);
+  // Thema «mails»: jedes neue Mail (ohne Werbung/Newsletter/Auto-Antworten, ohne Anfragen – die haben ein eigenes Thema)
+  const { data: nb } = await sb.from("lp_members").select("user_id").eq("role", "bestellung");
+  const nbs = new Set((nb || []).map((m: any) => m.user_id));
+  const { data: ms0 } = await sb.from("lp_push_subs").select("id,sub,topics,user_id").contains("topics", ["mails"]);
+  const mailSubs = (ms0 || []).filter((s: any) => !nbs.has(s.user_id));
+  res.mails = 0;
   for (const k of konten) {
     const c = new ImapFlow({ host: Deno.env.get("HOSTPOINT_IMAP_HOST") || "imap.mail.hostpoint.ch", port: 993, secure: true, auth: { user: k.u, pass: k.p }, logger: false });
     try {
@@ -184,6 +190,14 @@ Deno.serve(async (req) => {
           const pl = textPart(m.bodyStructure, "text/plain"), ht = pl ? null : textPart(m.bodyStructure, "text/html");
           if (pl || ht) { try { const { content } = await c.download(String(m.uid), (pl || ht)!, { uid: true, maxBytes: 12000 }); const ch: Uint8Array[] = []; for await (const x of content) ch.push(x as Uint8Array); const s = Buffer.concat(ch).toString("utf-8"); snip = (ht ? strip(s) : s.replace(/\s+/g, " ").trim()).slice(0, 1500); } catch (_) { /* optional */ } }
           const kd = kind(e.subject || "", atts(m.bodyStructure).join(" "), snip, (f.address || "") + " " + (f.name || ""));
+          if (!kd && mailSubs.length && e.date && Date.now() - Date.parse(e.date) < 30 * 60e3) {
+            const subj = String(e.subject || "(ohne Betreff)"), fa = (f.address || "") + " " + (f.name || "");
+            const spam = MK.auto.test(subj.trim()) || MK.werbung.test(fa) || /newsletter|unsubscribe|abmelden/i.test(snip) || /wordpress|please moderate|medienmitteilung|pressemitteilung|press release/i.test(subj);
+            if (!spam && (await einmal(sb, "mailpush-" + k.pre + m.uid))) {
+              const r = await senden(sb, mailSubs, { title: "Neues Mail" + (k.pf === "contact" ? " (contact@)" : ""), body: (f.name || f.address || "Unbekannt") + ": " + subj.slice(0, 120), url: "./#email", tag: "mail-" + k.pre + m.uid });
+              res.mails += r.ok;
+            }
+          }
           if (!kd) continue;
           const from = f.name || f.address, when = e.date ? iso(new Date(e.date)) : iso(new Date()), due = iso(new Date(Date.parse(when) + 3 * 864e5));
           const { error } = await sb.from("lp_records").insert({ source_key: "mail-" + k.pre + m.uid + "-lead", category: "aufgabe", title: (kd === "offerte" ? "Offerte: " : "Anfrage/Zusammenarbeit: ") + from + " – " + String(e.subject || "(ohne Betreff)").slice(0, 90), status: "offen", priority: "mittel", responsible: "Levent", due_date: due,

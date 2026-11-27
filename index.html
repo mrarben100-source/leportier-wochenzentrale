@@ -834,7 +834,7 @@ function vFin(){
   ['#gfrom','#gto','#grv','#ggrp','#gq','#gk','#gj'].forEach(s=>$(s).onchange=set);
 }
 /* Zahlungen an Personen gemeinsam einordnen: pro Empfänger einmal bestätigen */
-const PERSK=[['Lohn','Lohn','lohn'],['DJ / Künstler','DJ / Künstler','event'],['Security','Security','event'],['Dienstleistung','Dienstleistung','normal'],['Lieferant / Einkauf','Einkauf Gastro / Lebensmittel','normal'],['Gesellschafter / privat','Gesellschafter / Darlehen (klären)','normal']];
+const PERSK=[['Lohn','Lohn','lohn'],['DJ / Künstler','DJ / Künstler','event'],['Security','Security','event'],['Externer Veranstalter','Events / Externer Veranstalter','event'],['Dienstleistung','Dienstleistung','normal'],['Lieferant / Einkauf','Einkauf Gastro / Lebensmittel','normal'],['Gesellschafter / privat','Gesellschafter / Darlehen (klären)','normal']];
 function persGroups(){
   const G={};S.tx.filter(t=>t.review_state==='zu_pruefen'&&+t.amount_chf<0&&!/^(zahlung|auszahlung) - /i.test(t.description||'')&&!/^übertrag$/i.test((t.description||'').trim())).forEach(t=>{
     const n=(payee(t)||(t.description||'').split(',')[0]).trim();if(!n)return;(G[n]??=[]).push(t)});

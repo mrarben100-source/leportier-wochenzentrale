@@ -191,6 +191,135 @@ Deno.serve(async (req) => {
       await log("bexio_bill_paid", "bill:" + id, { value, date, bank_tx: body.bank_tx ?? null, bexio: r });
       return json({ ok: true, result: r });
     }
+    // ---------- Eintrag der Wochenzentrale nach Bexio spiegeln ----------
+    // Legt zu einer Rechnung/Zahlung einen Lieferantenrechnungs-ENTWURF an (oder passt den Entwurf an) und
+    // verbucht eine bereits erfolgte Zahlung (MANUAL, nie ausführen). Nichts wird gelöscht.
+    if (body.action === "rec_sync") {
+      const { data: r } = await sb.from("lp_records").select("*").eq("id", String(body.record_id ?? "")).maybeSingle();
+      if (!r) return json({ error: "Eintrag nicht gefunden" }, 404);
+      const d = r.details || {}, bx0 = d.bexio && d.bexio.kind === "bill" ? d.bexio : null;
+      const txt = `${r.title} ${d.firma ?? ""}`;
+      // Nur echte Lieferantenrechnungen: keine Kundenrechnungen, Darlehen, Löhne, Bestellungen oder Sammelsalden
+      if (!bx0) {
+        const why = !["zahlung", "lieferant", "vertrag"].includes(r.category) ? "keine Rechnung"
+          : d.art === "kundenrechnung" ? "Kundenrechnung" : ["altforderung", "bestellung"].includes(d.art) || d.positionen_text ? "Bestellung/Saldo"
+          : d.art_schuld || /^fu-/.test(r.source_key || "") ? "Saldo aus Finanzübersicht"
+          : /darlehen|privat|lohn\b|restlohn|\w+lohn\b|ratenplan|sponsoring/i.test(txt) ? "Darlehen/Lohn/Ratenplan"
+          : r.amount_chf == null || +r.amount_chf <= 0 ? "kein Betrag"
+          : r.status === "zu_pruefen" ? "noch zu prüfen" : r.status === "erledigt" && !body.pay ? "schon erledigt" : null;
+        if (why) return json({ skip: why });
+      }
+      const out: any = { ok: true };
+      const save = async (bexio: any) => {
+        const { error } = await sb.from("lp_records").update({ details: { ...d, bexio } }).eq("id", r.id);
+        if (error) throw new Error("Speichern: " + error.message);
+        d.bexio = bexio;
+      };
+      let bxr = bx0;
+      if (!bxr) {
+        // Lieferant suchen (Bexio-Kontakte), sonst neu anlegen
+        const firma = String(d.firma || r.title.replace(/^(rechnung|mahnung|kundenrechnung)\s+/i, "").split(/\s+[–-]\s+/)[0]).trim();
+        const { data: cs } = await sb.from("lp_bexio").select("bexio_id,data").eq("kind", "contact");
+        const hit = (cs ?? []).filter((c: any) => sameFirm(firma, contactName(c.data)) || sameFirm(contactName(c.data), firma));
+        let c = hit.find((x: any) => norm(contactName(x.data)) === norm(firma)) ?? hit[0];
+        let cd: any;
+        if (c) cd = await B.call("GET", `/2.0/contact/${c.bexio_id}`);
+        else {
+          const me = await B.call("GET", "/3.0/users/me");
+          cd = await B.call("POST", "/2.0/contact", { contact_type_id: 1, name_1: firma.slice(0, 80), user_id: me.id, owner_id: me.id, remarks: "Angelegt aus der Wochenzentrale" });
+          await sb.from("lp_bexio").upsert({ kind: "contact", bexio_id: String(cd.id), data: cd, synced_at: new Date().toISOString() }, { onConflict: "kind,bexio_id" });
+          await log("bexio_contact_create", "contact:" + cd.id, { name: firma, bexio_id: cd.id, record: r.id });
+          out.kontakt_neu = firma;
+        }
+        const street = [cd.street_name, cd.house_number].filter(Boolean).join(" ") || cd.address || "";
+        if (!street || !cd.postcode || !cd.city)
+          return json({ error: `In Bexio fehlt die Adresse von «${contactName(cd)}» (Kontakt ${cd.id}). Bitte dort Strasse, PLZ und Ort ergänzen, dann den Eintrag nochmals speichern.`, kontakt: cd.id });
+        const t = `${r.title} ${r.notes ?? ""}`.toLowerCase();
+        const acc = /miete|mietzins/.test(t) ? 217 : /nebenkosten|heiz/.test(t) ? 217 : /versicherung|police|axa|arag|mobiliar|helvetia/.test(t) ? 226
+          : /gastrosocial|ahv|ausgleichskasse/.test(t) ? 205 : /ewb|energie|strom|elektriz|wasser/.test(t) ? 228
+          : /zins/.test(t) ? 240 : /treuhand|buchhaltung|tandura/.test(t) ? 233 : /bexio|software|informatik|hosting/.test(t) ? 235
+          : /werbung|inserat|druck|flyer/.test(t) ? 236 : /reparatur/.test(t) ? 221
+          : /getränk|stardrinks|heineken|feldschl|pernod|bier|wein|lebensmittel|einkauf/.test(t) ? 126
+          : /gebühr|bewilligung|betreibung|l-gav|suisa|steuer|amt\b/.test(t) ? 227 : 190;
+        const sum = Math.round(+r.amount_chf * 100) / 100;
+        const bdate = String(r.created_at).slice(0, 10), due = r.due_date || bdate;
+        // Belege zum Eintrag mitschicken (höchstens 3)
+        const att: string[] = [];
+        const { data: docs } = await sb.from("lp_documents").select("file_name,storage_path").eq("record_id", r.id).not("storage_path", "is", null).limit(3);
+        for (const doc of docs ?? []) {
+          try {
+            const { data: blob } = await sb.storage.from("lp-dokumente").download(doc.storage_path);
+            if (!blob || blob.size > MAXB) continue;
+            const fd = new FormData(); fd.append("file", new File([blob], doc.file_name, { type: blob.type || "application/pdf" }));
+            const u = await fetch(API + "/3.0/files", { method: "POST", headers: { Authorization: `Bearer ${token}`, Accept: "application/json" }, body: fd });
+            if (u.ok) { const j = await u.json(); const f = Array.isArray(j) ? j[0] : j; if (f?.uuid) att.push(f.uuid); }
+          } catch (_) { /* Beleg optional */ }
+        }
+        const bill = await B.call("POST", "/4.0/purchase/bills", {
+          supplier_id: cd.id, contact_partner_id: cd.id, title: r.title.slice(0, 80), vendor_ref: String(d.rechnung_nr ?? d.betreibung_nr ?? "").slice(0, 80) || null,
+          currency_code: "CHF", exchange_rate: 1, bill_date: bdate, due_date: due < bdate ? bdate : due,
+          manual_amount: true, amount_man: sum, amount_calc: sum, base_currency_amount: sum, item_net: false,
+          address: { lastname_company: contactName(cd), type: "COMPANY", address_line: street, postcode: String(cd.postcode), city: cd.city, country_code: "CH", main_contact_id: cd.id },
+          line_items: [{ position: 0, title: r.title.slice(0, 80), amount: sum, booking_account_id: acc, tax_id: null }],
+          discounts: [], attachment_ids: att,
+        });
+        await log("bexio_bill_create", "record:" + r.id, { bexio_id: bill?.id, document_no: bill?.document_no, betrag: sum, titel: r.title });
+        bxr = { kind: "bill", id: String(bill.id), nr: bill.document_no ?? null, status: bill.status ?? "DRAFT", open_amount: sum, auto: true };
+        await save(bxr);
+        out.angelegt = bxr.nr ?? bxr.id; out.belege = att.length;
+      } else if (!bxr.nur_zahlung && !bxr.weitere && r.amount_chf != null) {
+        // Entwurf an geänderten Betrag/Fälligkeit/Titel anpassen (nur Entwürfe mit einer Zeile)
+        const b = await B.call("GET", `/4.0/purchase/bills/${bxr.id}`);
+        const sum = Math.round(+r.amount_chf * 100) / 100, cur = billAmount(b);
+        if (billDraft(b) && (b.line_items ?? []).length === 1 && (cur !== sum || (r.due_date && day(b.due_date) !== r.due_date))) {
+          const li = b.line_items[0];
+          const upd: any = {
+            supplier_id: b.supplier_id, contact_partner_id: b.contact_partner_id ?? b.supplier_id, title: b.title, vendor_ref: b.vendor_ref ?? null,
+            currency_code: b.currency_code || "CHF", exchange_rate: b.exchange_rate ?? 1, bill_date: day(b.bill_date), due_date: r.due_date && r.due_date >= day(b.bill_date)! ? r.due_date : day(b.due_date),
+            manual_amount: true, amount_man: sum, amount_calc: sum, base_currency_amount: sum, item_net: b.item_net ?? false, address: b.address,
+            line_items: [{ ...(li.id ? { id: li.id } : {}), position: 0, title: li.title, amount: sum, booking_account_id: li.booking_account_id, tax_id: li.tax_id ?? null }],
+            discounts: b.discounts ?? [], attachment_ids: b.attachment_ids ?? [],
+          };
+          await B.call("PUT", `/4.0/purchase/bills/${bxr.id}`, upd);
+          await log("bexio_bill_update", "bill:" + bxr.id, { vorher: cur, nachher: sum, record: r.id });
+          bxr = { ...bxr, open_amount: sum }; await save(bxr); out.angepasst = sum;
+        } else if (!billDraft(b) && cur !== sum) out.hinweis = `Rechnung ${bxr.nr ?? ""} ist in Bexio schon verbucht – Betrag dort nicht geändert.`;
+      }
+      // Zahlung verbuchen (bereits erfolgt): Entwurf zuerst verbuchen, dann MANUAL-Zahlung; nie doppelt
+      if (body.pay) {
+        let rest = num(body.pay.amount); const date = day(body.pay.date) ?? new Date().toISOString().slice(0, 10);
+        const key = body.pay.bank_tx ? "tx:" + body.pay.bank_tx : "man:" + date + ":" + rest;
+        if ((bxr.zahlungen ?? []).includes(key)) return json({ ...out, zahlung: "schon in Bexio" });
+        if (body.pay.bank_tx) {
+          const { data: seen } = await sb.from("lp_changes").select("id").eq("action", "bexio_bill_paid").filter("after_value->>bank_tx", "eq", String(body.pay.bank_tx)).limit(1);
+          if (seen?.length) return json({ ...out, zahlung: "schon in Bexio" });
+        }
+        const { data: banks } = await sb.from("lp_bexio").select("bexio_id,data").eq("kind", "bank_account");
+        const bank = (banks ?? []).find((x: any) => /0507641340907$/.test(String(x.data?.iban_nr ?? "").replace(/\s/g, ""))) ?? (banks ?? [])[0];
+        if (!bank) return json({ ...out, error: "Kein Bankkonto in Bexio gefunden – bitte zuerst «Jetzt abgleichen»." });
+        const ids = [bxr.id, ...((bxr.weitere ?? []).map((w: any) => w.id))];
+        const done: any[] = [];
+        for (const id of ids) {
+          if (!rest || rest <= 0) break;
+          let b = await B.call("GET", `/4.0/purchase/bills/${id}`);
+          if (billPaid(b) || billCancelled(b)) continue;
+          if (billDraft(b)) { await B.call("PUT", `/4.0/purchase/bills/${id}/bookings/BOOKED`); await log("bexio_bill_book", "bill:" + id, { record: r.id }); b = await B.call("GET", `/4.0/purchase/bills/${id}`); }
+          const open = billOpen(b) ?? billAmount(b) ?? rest, val = Math.round(Math.min(rest, open) * 100) / 100;
+          if (val <= 0) continue;
+          const pay = (sender: unknown) => B.call("POST", `/4.0/purchase/outgoing-payments`, {
+            bill_id: id, payment_type: "MANUAL", execution_date: date, amount: val, sender_bank_account_id: sender,
+            currency_code: "CHF", exchange_rate: 1, is_salary_payment: false, note: ("Wochenzentrale: bereits bezahlt am " + date).slice(0, 80),
+          });
+          try { await pay(Number(bank.bexio_id)); }
+          catch (e) { if (e instanceof BexioError && e.status === 400 && /sender_bank_account/i.test(e.message) && bank.data?.uuid) await pay(bank.data.uuid); else throw e; }
+          await log("bexio_bill_paid", "bill:" + id, { value: val, date, bank_tx: body.pay.bank_tx ?? null, record: r.id });
+          done.push({ nr: b.document_no ?? id, betrag: val }); rest = Math.round((rest - val) * 100) / 100;
+        }
+        bxr = { ...bxr, status: "BOOKED", zahlungen: [...(bxr.zahlungen ?? []), key] }; await save(bxr);
+        out.zahlung = done; if (rest > 0.004) out.rest_nicht_verbucht = rest;
+      }
+      return json(out);
+    }
     if (body.action === "contact_create") {
       const name = String(body.name ?? "").trim();
       if (!name) return json({ error: "Name fehlt" }, 400);
@@ -261,7 +390,7 @@ Deno.serve(async (req) => {
       const r = R.find((x: any) => x.details?.bexio?.kind === "bill" && x.details?.bexio?.id === String(b.id));
       if (r) {
         if (r.details?.bexio?.status !== det.bexio.status || r.details?.bexio?.open_amount !== det.bexio.open_amount) {
-          await sb.from("lp_records").update({ details: { ...(r.details || {}), bexio: { ...det.bexio } } }).eq("id", r.id); akt++;
+          await sb.from("lp_records").update({ details: { ...(r.details || {}), bexio: { ...(r.details?.bexio || {}), ...det.bexio } } }).eq("id", r.id); akt++;
         }
         continue;
       }

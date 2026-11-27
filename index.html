@@ -578,8 +578,9 @@ function editRec(id,cat,pre){
     const p={title:v.title.trim(),category:v.category,responsible:v.responsible.trim()||null,status:v.status,priority:v.priority,amount_chf:v.amount_chf===''?null:+v.amount_chf,due_date:v.due_date||null,remind_on:v.remind_on||null,evidence:v.evidence,notes:v.notes,details:det};
     if(id){const {data,error}=await sb.from('lp_records').update(p).eq('id',id).eq('updated_at',r.updated_at).select('id');if(error)return fail(error);
       if(!data.length){dlg.close();toast('Nicht gespeichert: Dieser Eintrag wurde inzwischen von jemand anderem geändert. Er wird neu geladen, bitte Änderung nochmals eintragen.',1);return refresh()}}
-    else{const {error}=await sb.from('lp_records').insert(p);if(error)return fail(error)}
-    dlg.close();toast('Gespeichert');refresh()};
+    let nid=id;if(!id){const {data:ins,error}=await sb.from('lp_records').insert(p).select('id').single();if(error)return fail(error);nid=ins.id}
+    dlg.close();toast('Gespeichert');await refresh();
+    bxSync(nid,r?.status!=='erledigt'&&p.status==='erledigt'&&p.amount_chf>0?{amount:p.amount_chf,date:today()}:null)};
   dlg.showModal();if(id)cmLoad(id);
 }
 
@@ -619,7 +620,7 @@ function krBox(q){const K=S.records.filter(r=>isKR(r)&&(!q||(r.title+' '+(r.deta
   <div class="tw"><table><tr><th>Kunde</th><th>Fällig</th><th class="r">Betrag</th><th class="r">Eingang laut Bank</th><th>Status</th></tr>${K.map(r=>{const s=st(r);return `<tr class="click" onclick="editRec('${r.id}')"><td>${esc(r.title)}</td><td class="num">${fd(r.due_date)}</td><td class="num r">${chf(r.amount_chf)}</td><td class="num r">${paidFor(r.id)?chf(paidFor(r.id)):'–'}</td><td><span class="b ${s==='bezahlt'?'erledigt':s==='teilweise'?'in_bearbeitung':'offen'}">${s==='bezahlt'?'Bezahlt':s==='teilweise'?'Teilweise':'Offen'}</span></td></tr>`}).join('')}</table></div></div>`}
 async function billPaid(id){const r=S.records.find(x=>x.id===id);if(!confirm('«'+r.title+'»'+(r.amount_chf!=null?' über '+chf(r.amount_chf):'')+' als bezahlt markieren?\n\nEs wird keine Zahlung ausgelöst. Nur bestätigen, wenn die Zahlung wirklich erfolgt ist.'))return;
   const {data,error}=await sb.from('lp_records').update({status:'erledigt',confirmed_on:today(),notes:(r.notes||'')+' Als bezahlt markiert am '+fd(today())+' von '+S.name+'.'}).eq('id',id).eq('updated_at',r.updated_at).select('id');
-  if(error)return fail(error);if(!data.length)toast('Inzwischen geändert, bitte nochmals versuchen',1);else toast('Als bezahlt markiert');refresh()}
+  if(error)return fail(error);if(!data.length)toast('Inzwischen geändert, bitte nochmals versuchen',1);else{toast('Als bezahlt markiert');if(r.amount_chf>0)bxSync(id,{amount:+r.amount_chf,date:today()})}refresh()}
 
 /* ---------- Bestellungen ---------- */
 const priceRec=()=>S.records.find(r=>r.details?.preise_provisorisch);
@@ -860,7 +861,7 @@ async function persSet(i,k){
 async function txSet(id,k,v){const {error}=await sb.from('lp_bank_tx').update({[k]:v}).eq('id',id);if(error)return fail(error);Object.assign(S.tx.find(t=>t.id===id),{[k]:v});toast('Gespeichert')}
 async function txLink(id,rid){const t=S.tx.find(x=>x.id===id),r=S.records.find(x=>x.id===rid);
   if(r&&r.details?.art==='altforderung'&&t.kind!=='schuldenrueckzahlung'&&!confirm('«'+r.title+'» ist eine ältere Forderung. Diese Buchung ist nicht als Schuldenrückzahlung markiert. Laufende Bestellungen dürfen nicht von der Altforderung abgezogen werden.\n\nTrotzdem zuordnen?'))return vFin();
-  await txSet(id,'record_id',rid||null)}
+  await txSet(id,'record_id',rid||null);if(rid&&+t.amount_chf<0)bxSync(rid,{amount:-t.amount_chf,date:t.booking_date,bank_tx:t.id})}
 async function newBal(){const d=prompt('Datum des Kontostands (TT.MM.JJJJ):',fd(today()));if(!d)return;const m=d.match(/^(\d{1,2})\.(\d{1,2})\.(\d{4})$/);if(!m)return toast('Datum ungültig',1);const a=prompt('Kontostand in CHF laut Bank:');if(a==null||a==='')return;const n=num(a);if(isNaN(n))return toast('Betrag ungültig',1);
   const {error}=await sb.from('lp_bank_balance').insert({as_of:`${m[3]}-${m[2].padStart(2,'0')}-${m[1].padStart(2,'0')}`,amount_chf:n,source:'Manuell erfasst von '+S.name});error?fail(error):(toast('Kontostand gespeichert'),refresh())}
 const num=s=>{s=String(s??'').replace(/[’'`\s]|CHF/g,'');if(/,\d{1,2}$/.test(s))s=s.replace(/\./g,'').replace(',','.');return s===''?NaN:+s};
@@ -914,7 +915,7 @@ async function autoMatch(rows){const hit=[],used=new Set();
     if(c.length!==1)continue;const r=c[0];
     const u=await sb.from('lp_bank_tx').update({record_id:r.id,review_state:'ok'}).eq('id',t.id);if(u.error)continue;
     const v=await sb.from('lp_records').update({status:'erledigt',notes:[r.notes,'Automatisch als bezahlt erkannt: Bankbuchung vom '+fd(t.booking_date)+' über '+chf(amt)+'.'].filter(Boolean).join('\n')}).eq('id',r.id).eq('updated_at',r.updated_at);
-    if(v.error)continue;used.add(r.id);hit.push('• '+r.title+' – '+chf(amt)+' am '+fd(t.booking_date))}
+    if(v.error)continue;used.add(r.id);bxSync(r.id,{amount:amt,date:t.booking_date,bank_tx:t.id});hit.push('• '+r.title+' – '+chf(amt)+' am '+fd(t.booking_date))}
   return hit}
 /* ---------- Valiant-PDF ---------- */
 const RULES=[[/tankomat|shell |avia |migrol|socar|tankstelle/i,'Treibstoff','normal'],[/easypark|autopark|parking|parkhaus|easyjet|hotel ibis|rilano|hls hotels/i,'Reise / Parking','normal'],[/bexio ag|fiverr|dazn/i,'IT','normal'],[/copyquick|uniprint|buchstaben nacht/i,'Werbung','normal'],[/papeterie|office world|em elektro|jysk|habitat|gonser|gobag/i,'Betriebsmaterial','normal'],[/kunz gastro|innogastro|oliv gastro|gustero/i,'Einkauf Gastro / Lebensmittel','normal'],[/brezelk|burger king|kiosk|confiserie|chillounge|einstein kaffee/i,'Spesen / Verpflegung','normal'],[/bacardi|campari/i,'Sponsoring','normal'],[/stripe payments/i,'Karten- und Onlineeinnahmen','normal'],[/regierungsstatthalter/i,'Steuern und Gebühren','normal'],[/stardrinks/i,'Getränke','lieferantenbestellung'],[/heineken|feldschl/i,'Getränke','lieferantenbestellung'],[/ewb|energie wasser/i,'Energie','normal'],[/axa|versicherung/i,'Versicherung','normal'],[/bernische pensionskasse|\(bpk\)/i,'Miete','normal'],[/gastrosocial|pensionskasse|ahv|ausgleichskasse/i,'Sozialversicherung','normal'],[/sumup|twint|payrexx|eventfrog|worldline/i,'Karten- und Onlineeinnahmen','normal'],[/betreibungsamt|inkasso|eos schweiz/i,'Betreibung / Inkasso','normal'],[/facebk|facebook|meta /i,'Werbung','normal'],[/kartengeb|setgeb|kontof|spesen des|habenzins|sollzins|buchungsspesen|kontoabschluss|^gebühr/i,'Bankgebühren','normal'],[/hostpoint/i,'IT','normal'],[/suisa/i,'SUISA','normal'],[/security/i,'Security','event'],[/sunrise|swisscom/i,'Telekom','normal'],[/treuhand/i,'Treuhand','normal'],[/jt intl|jti/i,'Sponsoring','normal'],[/lohn|salär|salaer/i,'Lohn','lohn'],[/bdo|miete/i,'Miete','normal']];
@@ -1229,6 +1230,11 @@ const bxSame=(a,b)=>{const A=bxNorm(a).split(' ').filter(Boolean),B=bxNorm(b).sp
   const sig=A.filter(w=>w.length>=3&&!BXSTOP.has(w)&&!/^\d+$/.test(w));
   if(sig.length===1&&B.includes(sig[0]))return true; // Ein-Wort-Namen wie «EWB», «Thanu»
   return sig.filter(w=>w.length>=5).some(w=>B.some(v=>v===w||(v.length>=5&&(v.startsWith(w)||w.startsWith(v)))));};
+/* Eintrag nach Bexio spiegeln: Rechnungsentwurf anlegen/anpassen, bereits erfolgte Zahlung verbuchen (nie ausführen) */
+async function bxSync(rid,pay){if(!admin()||!rid)return;try{const d=await bexioCall({action:'rec_sync',record_id:rid,...(pay?{pay}:{})});if(d.skip)return;if(d.error)return toast('Bexio: '+d.error,1);
+  const m=[];if(d.angelegt)m.push('Rechnungsentwurf '+d.angelegt+' angelegt'+(d.belege?' (mit Beleg)':''));if(d.angepasst!=null)m.push('Entwurf angepasst auf '+chf(d.angepasst));
+  if(Array.isArray(d.zahlung)&&d.zahlung.length)m.push('Zahlung verbucht: '+d.zahlung.map(z=>z.nr+' '+chf(z.betrag)).join(', '));else if(d.zahlung==='schon in Bexio')m.push('Zahlung war schon verbucht');
+  if(d.rest_nicht_verbucht)m.push(chf(d.rest_nicht_verbucht)+' mehr bezahlt als in Bexio offen');if(d.hinweis)m.push(d.hinweis);if(m.length)toast('Bexio: '+m.join(' · '))}catch(e){toast('Bexio: '+(e.message||e),1)}}
 async function bexioCall(body){
   const {data,error}=await sb.functions.invoke('lp-bexio',{body});let d=data;
   if(error){try{d=await error.context.json()}catch(_){d={error:error.message}}}

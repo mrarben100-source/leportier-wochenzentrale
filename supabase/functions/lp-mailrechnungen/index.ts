@@ -76,11 +76,25 @@ async function dl(client: ImapFlow, uid: number, part: string, max: number) {
   return Buffer.concat(ch);
 }
 
+// Hintergrundlauf nur mit Cron-Schlüssel (steht in lp_push_config, nur für den Server lesbar) oder als angemeldetes Mitglied
+async function darf(req: Request, sb: any) {
+  const h = req.headers.get("x-cron-secret");
+  if (h) { const { data } = await sb.from("lp_push_config").select("cron_secret").eq("id", 1).maybeSingle(); if (data?.cron_secret && h === data.cron_secret) return true; }
+  const auth = req.headers.get("Authorization") || "";
+  if (!auth.startsWith("Bearer ")) return false;
+  const ua = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_ANON_KEY")!, { global: { headers: { Authorization: auth } } });
+  const { data: { user } } = await ua.auth.getUser();
+  if (!user) return false;
+  const { data: m } = await sb.from("lp_members").select("role").eq("user_id", user.id).maybeSingle();
+  return !!m && ["admin", "editor", "partner", "viewer"].includes(m.role);
+}
+
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
   const u = Deno.env.get("HOSTPOINT_USER"), p = Deno.env.get("HOSTPOINT_PASS");
   if (!u || !p) return json({ error: "not_configured" });
   const sb = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
+  if (!(await darf(req, sb))) return new Response(JSON.stringify({ error: "Nicht erlaubt" }), { status: 401, headers: { ...cors, "Content-Type": "application/json" } });
   const res: any = { ordner: [] as string[], kandidaten: 0, archiviert: 0, schon_im_archiv: 0, neue_rechnungen: 0, kundenrechnungen: 0, verknuepft: 0, mahnungen: 0, bank: 0, ohne_betrag: 0, fehler: 0 };
   const ownDom = dom(u), t0 = Date.now(); let n = 0;
   // Bekanntes vorab laden (Dubletten vermeiden, ohne Download)

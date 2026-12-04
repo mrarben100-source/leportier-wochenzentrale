@@ -72,9 +72,23 @@ async function posToEvent(sb: any, d: any, t: string) {
 }
 
 const cors = { "Access-Control-Allow-Origin": "https://mrarben100-source.github.io", "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type", "Access-Control-Allow-Methods": "POST, OPTIONS" };
+// Hintergrundlauf nur mit Cron-Schlüssel (steht in lp_push_config, nur für den Server lesbar) oder als angemeldetes Mitglied
+async function darf(req: Request, sb: any) {
+  const h = req.headers.get("x-cron-secret");
+  if (h) { const { data } = await sb.from("lp_push_config").select("cron_secret").eq("id", 1).maybeSingle(); if (data?.cron_secret && h === data.cron_secret) return true; }
+  const auth = req.headers.get("Authorization") || "";
+  if (!auth.startsWith("Bearer ")) return false;
+  const ua = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_ANON_KEY")!, { global: { headers: { Authorization: auth } } });
+  const { data: { user } } = await ua.auth.getUser();
+  if (!user) return false;
+  const { data: m } = await sb.from("lp_members").select("role").eq("user_id", user.id).maybeSingle();
+  return !!m && ["admin", "editor", "partner", "viewer"].includes(m.role);
+}
+
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
   const sb = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
+  if (!(await darf(req, sb))) return new Response(JSON.stringify({ error: "Nicht erlaubt" }), { status: 401, headers: { ...cors, "Content-Type": "application/json" } });
   // eigene Uploads zuerst, danach Bexio-Belege
   const q = () => sb.from("lp_documents").select("library_file_id,file_name,storage_path,size_bytes,record_id,category,content_text")
     .is("content_at", null).not("storage_path", "is", null).order("created_at", { ascending: false }).limit(BATCH);

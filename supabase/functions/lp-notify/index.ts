@@ -102,6 +102,19 @@ async function erinnerung(sb: any) {
   return out;
 }
 
+// Hintergrundlauf nur mit Cron-Schlüssel (steht in lp_push_config, nur für den Server lesbar) oder als angemeldetes Mitglied
+async function darf(req: Request, sb: any) {
+  const h = req.headers.get("x-cron-secret");
+  if (h) { const { data } = await sb.from("lp_push_config").select("cron_secret").eq("id", 1).maybeSingle(); if (data?.cron_secret && h === data.cron_secret) return true; }
+  const auth = req.headers.get("Authorization") || "";
+  if (!auth.startsWith("Bearer ")) return false;
+  const ua = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_ANON_KEY")!, { global: { headers: { Authorization: auth } } });
+  const { data: { user } } = await ua.auth.getUser();
+  if (!user) return false;
+  const { data: m } = await sb.from("lp_members").select("role").eq("user_id", user.id).maybeSingle();
+  return !!m && ["admin", "editor", "partner", "viewer"].includes(m.role);
+}
+
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
   const sb = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
@@ -143,6 +156,7 @@ Deno.serve(async (req) => {
   }
 
   // --- Lauf ohne Anmeldung (Cron) ---
+  if (!(await darf(req, sb))) return new Response(JSON.stringify({ error: "Nicht erlaubt" }), { status: 401, headers: { ...cors, "Content-Type": "application/json" } });
   const res: any = { neue_anfragen: 0, gesendet: 0, fehler: 0, warteschlange: 0, zugang: 0, erinnerung: [] };
   try { res.zugang = await zugang(sb); } catch (e) { console.warn("zugang", String(e)); }
   try { res.erinnerung = await erinnerung(sb); } catch (e) { console.warn("erinnerung", String(e)); }

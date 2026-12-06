@@ -2,6 +2,9 @@ import { createClient } from "npm:@supabase/supabase-js@2";
 import { ImapFlow } from "npm:imapflow@1.0.171";
 import { Buffer } from "node:buffer";
 import webpush from "npm:web-push@3.6.7";
+import nodemailer from "npm:nodemailer@6.9.16";
+import MailComposer from "npm:nodemailer@6.9.16/lib/mail-composer/index.js";
+import { simpleParser } from "npm:mailparser@3.7.1";
 
 // Push-Mitteilungen aufs Handy (Web Push, gratis, ohne Telefonnummer).
 // - Ohne Anmeldung (pg_cron alle 5 Min): neue Mails in info@ und contact@ prüfen, Anfragen/Clubmiete/Offerten als Aufgabe
@@ -17,6 +20,29 @@ const MK = {
   anfrage: /club ?miete|club (?:mieten|buchen|reservieren)|clubvermietung|vermietung|(?:club|lokal|location|raum|bar) (?:zu )?mieten|exklusiv(?:e|es)? (?:miete|nutzung)|privatparty|private party|polterabend|hochzeit|weihnachtsessen|weihnachtsfeier|firmenfeier|teamevent|apéro|apero|verfügbarkeit|freie[rn]? (?:termin|datum)|zusammenarbeit|kooperation|partnerschaft|sponsoring|sponsor|booking|buchungsanfrage|\banfrage\b|reservation|reservierung|location (?:mieten|miete|buchen)|raum ?miete|eventlocation|event bei (?:euch|ihnen)|firmenanlass|firmenevent|privatanlass|geburtstag(?:sfeier|sparty)|auftritt|auftreten|\bdj\b|künstler|artist|collaboration|partnership|cooperation|influencer|promotion|veranstalt(?:en|ung) bei/i,
   werbung: /newsletter|abmelden|unsubscribe|no-?reply|noreply|wordpress|please moderate|medienmitteilung|pressemitteilung|press release|media release|mailchimp|sendinblue|brevo|hubspot|linkedin|facebookmail|google\.com|apple\.com/i,
 };
+// Fundsachen (Jacke vergessen usw.): automatisch an Jenny weiterleiten (Auftrag Arben 06.12.2026)
+const FUND_DING = /jacke|mantel|jacket|coat|veste|garderobe|handy|natel|iphone|telefon|portemonnaie|portmonee|geldbeutel|brieftasche|wallet|schl(ü|ue)ssel|tasche|bag|kopfh(ö|oe)rer|airpods|ausweis|identit|kreditkarte|bankkarte|schal|m(ü|ue)tze|cap\b|brille|uhr\b|ring\b|kette|halskette|pullover|hoodie|sweatshirt/i;
+const FUND_TAT = /vergessen|liegen ?(ge)?lassen|liegengelassen|verloren|verlegt|fundsache|fundb(ü|ue)ro|gefunden|abholen|lost|left (my|behind)|forgot|oubli(é|e)|perdu/i;
+async function fundWeiterleiten(sb: any, c: any, k: any, m: any, e: any, f: any) {
+  const { data: j } = await sb.from("lp_members").select("user_id,email,display_name").ilike("display_name", "jenny%").maybeSingle();
+  if (!j?.email) return false;
+  const one: any = await c.fetchOne(String(m.uid), { source: true }, { uid: true });
+  const pm: any = await simpleParser(one.source);
+  const von = f.address || "", datum = e.date ? new Date(e.date).toLocaleString("de-CH", { timeZone: "Europe/Zurich", day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" }) : "";
+  const text = `Hoi ${j.display_name || "Jenny"}\n\nBitte kümmere dich um dieses Mail (Fundsache / vergessener Gegenstand). Schau bitte, ob es bei uns liegt, und melde dich direkt bei der Person – mit «Antworten» geht deine Antwort direkt an sie (${von}).\n\nDanke dir!\nArben\n\n(Automatisch weitergeleitet von der Wochenzentrale)\n\n---------- Weitergeleitete Nachricht ----------\nVon: ${f.name || ""} <${von}>\nDatum: ${datum}\nBetreff: ${e.subject || ""}\nAn: ${k.u}\n\n${String(pm.text || "").trim()}\n`;
+  const atts = (pm.attachments || []).slice(0, 5).map((a: any) => ({ filename: a.filename, content: a.content, contentType: a.contentType }));
+  const u = Deno.env.get("HOSTPOINT_USER")!, p = Deno.env.get("HOSTPOINT_PASS")!;
+  const raw: Uint8Array = await new Promise((ok, no) => new (MailComposer as any)({ from: { name: "Le Portier N° 35", address: u }, to: j.email, replyTo: von, subject: "WG: " + (e.subject || "Fundsache"), text, attachments: atts, date: new Date() }).compile().build((er: any, b: Uint8Array) => er ? no(er) : ok(b)));
+  await nodemailer.createTransport({ host: "asmtp.mail.hostpoint.ch", port: 465, secure: true, auth: { user: u, pass: p } }).sendMail({ envelope: { from: u, to: [j.email] }, raw });
+  try { const s2 = new ImapFlow({ host: "imap.mail.hostpoint.ch", port: 993, secure: true, auth: { user: u, pass: p }, logger: false }); await s2.connect(); await s2.append("Sent", raw, ["\\Seen"]); await s2.logout(); } catch (_) { /* Kopie optional */ }
+  const kurz = (f.name || von) + ": " + String(e.subject || "").slice(0, 80);
+  const { data: js } = await sb.from("lp_push_subs").select("id,sub").eq("user_id", j.user_id);
+  await senden(sb, js || [], { title: "Fundsache – bitte kümmern", body: kurz + ". Das Mail ist in deinem Posteingang.", url: "./", tag: "fund-" + k.pre + m.uid });
+  const { data: ad } = await sb.from("lp_members").select("user_id").eq("role", "admin");
+  const { data: adm } = await sb.from("lp_push_subs").select("id,sub").in("user_id", (ad || []).map((x: any) => x.user_id));
+  await senden(sb, adm || [], { title: "Fundsache an Jenny weitergeleitet", body: kurz, url: "./#email", tag: "fund-a-" + k.pre + m.uid });
+  return true;
+}
 const KINDL: Record<string, string> = { offerte: "Offerte", anfrage: "Anfrage / Zusammenarbeit" };
 function kind(subj: string, att: string, snip: string, from: string) {
   const head = subj + " " + att, all = head + " " + snip;
@@ -203,6 +229,11 @@ Deno.serve(async (req) => {
           let snip = "";
           const pl = textPart(m.bodyStructure, "text/plain"), ht = pl ? null : textPart(m.bodyStructure, "text/html");
           if (pl || ht) { try { const { content } = await c.download(String(m.uid), (pl || ht)!, { uid: true, maxBytes: 12000 }); const ch: Uint8Array[] = []; for await (const x of content) ch.push(x as Uint8Array); const s = Buffer.concat(ch).toString("utf-8"); snip = (ht ? strip(s) : s.replace(/\s+/g, " ").trim()).slice(0, 1500); } catch (_) { /* optional */ } }
+          const fundTxt = (e.subject || "") + " " + snip;
+          if (FUND_DING.test(fundTxt) && FUND_TAT.test(fundTxt) && !MK.werbung.test((f.address || "") + " " + (f.name || "")) && !MK.auto.test(String(e.subject || "").trim()) && !MK.rechnung.test(String(e.subject || "")) && e.date && Date.now() - Date.parse(e.date) < 2 * 864e5) {
+            if (await einmal(sb, "fund-" + k.pre + m.uid)) { try { if (await fundWeiterleiten(sb, c, k, m, e, f)) res.fund = (res.fund || 0) + 1; } catch (er) { console.warn("fund", String((er as Error)?.message ?? er)); await sb.from("lp_push_sent").delete().eq("key", "fund-" + k.pre + m.uid); } }
+            continue;
+          }
           const kd = kind(e.subject || "", atts(m.bodyStructure).join(" "), snip, (f.address || "") + " " + (f.name || ""));
           if (!kd && mailSubs.length && e.date && Date.now() - Date.parse(e.date) < 30 * 60e3) {
             const subj = String(e.subject || "(ohne Betreff)"), fa = (f.address || "") + " " + (f.name || "");

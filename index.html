@@ -481,7 +481,7 @@ async function posUpload(){
   refresh();
 }
 function evStaff(D,date){
-  const rows=D.stamps.filter(s=>s.datum===date).map(s=>{const b=stBrutto(s.in_time,s.out_time),ma=D.mitarbeiter.find(m=>(m.vorname||'').toLowerCase().trim()===(s.name||'').toLowerCase().trim()),p=b>0?stPause(b,s.pause_min):0,h=b>0?(b-p)/60:0;
+  const rows=D.stamps.filter(s=>s.datum===date).map(s=>{const b=stBrutto(s.in_time,s.out_time),ma=D.mitarbeiter.find(m=>stName(s,(m.vorname||'').toLowerCase().trim())),p=b>0?stPause(b,s.pause_min):0,h=b>0?(b-p)/60:0;
     return{name:ma?((ma.vorname||'')+' '+(ma.nachname||'')).trim():s.name,von:s.in_time,bis:s.out_time,pause:p,h,offen:!(b>0),lohn:ma&&b>0?calcLohn(ma,[s]).brutto:null,satz:ma?calcLohn(ma,[s]).satz:null}});
   return{rows,h:rows.reduce((a,x)=>a+x.h,0),lohn:rows.reduce((a,x)=>a+(x.lohn||0),0),ohne:rows.filter(x=>x.lohn==null&&!x.offen).length};
 }

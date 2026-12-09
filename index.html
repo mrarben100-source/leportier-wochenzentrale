@@ -185,11 +185,13 @@ async function load(){
   const q=[all(()=>sb.from('lp_records').select('*').order('due_date',{nullsFirst:false}).order('id')),sb.from('lp_recurring').select('*').order('next_due'),all(()=>sb.from('lp_documents').select(DC).order('file_name').order('library_file_id')),
     all(()=>sb.from('lp_bank_tx').select('*').order('booking_date',{ascending:false}).order('id')),sb.from('lp_bank_balance').select('*').order('as_of',{ascending:false}).limit(12),
     sb.from('lp_changes').select('*').order('changed_at',{ascending:false}).limit(150)];
-  const r=await Promise.all(q);const e=r.find(x=>x.error);if(e)fail(e.error);
+  // alles gleichzeitig laden (früher nacheinander: Mitglieder, Kasse, Bexio warteten auf den Rest)
+  const ex=[sb.from('lp_members').select('user_id,role,display_name,email,requested_at,push_anfrage'),
+    seeAll()?all(()=>sb.from('lp_kasse').select('*').order('datum',{ascending:false}).order('quelle')):null,
+    seeAll()?all(()=>sb.from('lp_bexio').select('kind,bexio_id,data,synced_at').order('kind').order('bexio_id')):null];
+  const [r,x]=await Promise.all([Promise.all(q),Promise.all(ex)]);const e=r.find(x=>x.error);if(e)fail(e.error);
   [S.records,S.recurring,S.docs,S.tx,S.bal,S.changes]=r.map(x=>x.data||[]);S.balAG=S.bal.filter(b=>String(b.source).startsWith('[AG]'));S.bal=S.bal.filter(b=>!String(b.source).startsWith('[AG]'));
-  const mm=await sb.from('lp_members').select('user_id,role,display_name,email,requested_at,push_anfrage');S.members=mm.data||[];
-  if(seeAll()){const kk=await all(()=>sb.from('lp_kasse').select('*').order('datum',{ascending:false}).order('quelle'));S.kasse=kk.data||[]}
-  if(seeAll()){const bx=await all(()=>sb.from('lp_bexio').select('kind,bexio_id,data,synced_at').order('kind').order('bexio_id'));S.bx=bx.data||[]}
+  S.members=x[0].data||[];if(x[1])S.kasse=x[1].data||[];if(x[2])S.bx=x[2].data||[];
 }
 async function refresh(){await load();route()}
 
@@ -203,7 +205,7 @@ function shell(){
 window.onhashchange=()=>S.role&&route();
 function route(){
   const k=bestOnly()?'bestellungen':(location.hash.slice(1)||'uebersicht');document.querySelectorAll('nav a').forEach(a=>a.classList.toggle('on',a.dataset.k===k));
-  ({uebersicht:vHome,aufgaben:()=>vList('aufgaben'),rechnungen:vBills,finanzen:vFin,events:()=>vList('events'),lieferanten:()=>vList('lieferanten'),bestellungen:vOrders,personal:()=>vList('personal'),dokumente:vDocs,kalender:vCal,email:vMail,bexio:vBexio,protokoll:vLog}[k]||vHome)();
+  ({uebersicht:vHome,aufgaben:()=>vList('aufgaben'),rechnungen:vBills,finanzen:vFin,events:()=>vList('events'),lieferanten:()=>vList('lieferanten'),bestellungen:vOrders,personal:()=>vList('personal'),dokumente:vDocs,aufraeumen:vAufr,kalender:vCal,email:vMail,bexio:vBexio,protokoll:vLog}[k]||vHome)();
 }
 const M=h=>{const m=$('#main');m.innerHTML=h;try{cards(m)}catch(e){}return h};
 /* Neueste Version laden, ohne die Home-Bildschirm-App zu löschen: Zwischenspeicher leeren und mit neuer Adresse neu laden */
@@ -369,6 +371,7 @@ function vHome(){
   <div class="note">Offene Zahlungen sind nur die erfassten Einzelbeträge. Sie sind kein bestätigter Gesamtschuldenstand; Salden mit Status «Zu prüfen» sind nicht bestätigt.</div>
   ${admin()&&S.members.some(m=>m.role==='pending')?`<div class="note red"><b>Zugangsanfrage${S.members.filter(m=>m.role==='pending').length>1?'n':''} offen:</b>${S.members.filter(m=>m.role==='pending').map(m=>`<div class="bar" style="margin:6px 0 0"><span><b>${esc(m.display_name||'–')}</b> <span class="sm mut">${esc(m.email||'')}</span></span><button class="btn xs" onclick="userRole('${m.user_id}','partner')">Als Partner freischalten (alles sehen, nichts ändern)</button><button class="btn xs sec" onclick="userRole('${m.user_id}','bestellung')">Nur Bestellungen (Stardrinks)</button><button class="btn xs sec" onclick="userApprove('${m.user_id}')">Als Administrator</button></div>`).join('')}<p class="sm mut" style="margin:6px 0 0">Partner kannst du später jederzeit unter Protokoll → Benutzer zum Administrator machen.</p></div>`:''}
   ${admin()&&(n=>n?`<div class="note red"><b>${n} Stardrinks-Bestellung${n>1?'en warten':' wartet'} auf deine Freigabe.</b> <a href="#bestellungen">Jetzt prüfen</a></div>`:'')(S.records.filter(r=>r.details?.freigabe?.status==='offen').length)}
+  ${(n=>n?`<div class="note red"><b>${n} überfällige Einträge.</b> Kurz durchgehen: erledigt, verschieben oder Datum entfernen. <a href="#aufraeumen">Jetzt aufräumen</a></div>`:'')(R.filter(r=>open(r)&&r.due_date&&r.due_date<t&&(seeAll()||mine(r))).length)}
   ${admin()?rfBox():''}
   ${seeAll()?fristBox():''}
   ${(L=>L.length?`<div class="card" style="margin-bottom:12px;border-color:var(--blu)"><h2>Neue Offerten &amp; Anfragen aus E-Mails (${L.length})</h2>${tbl(L.sort((a,b)=>(b.created_at||'').localeCompare(a.created_at||'')).slice(0,8),'')}</div>`:'')(R.filter(r=>open(r)&&r.details?.art==='mail_lead'&&(mine(r)||!r.responsible)))}
@@ -385,6 +388,28 @@ function vHome(){
    <div class="card"><h2>E-Mail-Posteingang</h2>${autoBox()}${mailRecent()}<p class="mut sm"><a href="#email">Posteingang öffnen</a></p></div>
    <div class="card"><h2>Mitteilungen auf diesem Gerät</h2><div id="pushbox"><p class="mut sm">Wird geprüft…</p></div></div>
   </div>`);setTimeout(pushRefresh,0);
+}
+/* ---------- Aufräumen: überfällige Einträge schnell erledigen oder verschieben ---------- */
+function vAufr(){
+  const t=today(),f=S.f.aufr??={who:seeAll()?'':'__mine'};
+  const ok=r=>!f.who||(f.who==='__mine'?mine(r):f.who==='__none'?!r.responsible:(r.responsible||'').includes(f.who));
+  const all=S.records.filter(r=>open(r)&&r.due_date&&r.due_date<t),a=all.filter(ok).sort((x,y)=>x.due_date.localeCompare(y.due_date));
+  const cnt=w=>all.filter(r=>w==='__mine'?mine(r):w==='__none'?!r.responsible:w?(r.responsible||'').includes(w):true).length;
+  const alt=d=>{const n=Math.round((Date.parse(t)-Date.parse(d))/864e5);return n>=60?Math.round(n/30)+' Monate':n+' Tage'};
+  const bt=(id,act,l,c)=>`<button class="btn xs ${c||'sec'}" onclick="event.stopPropagation();aufr('${id}',${typeof act==='number'?act:`'${act}'`})">${l}</button>`;
+  M(`<h1>Aufräumen</h1><p class="mut">Überfällige offene Einträge, die ältesten zuerst. Ein Klick genügt: erledigt, verschieben oder Fälligkeit entfernen. Jede Änderung steht im Protokoll.</p>
+  <div class="bar">${[['','Alle'],['__mine','Meine'],...PEOPLE.map(p=>[p,p]),['__none','Ohne Zuständigkeit']].map(([w,l])=>`<button class="btn ${f.who===w?'':'sec'}" onclick="S.f.aufr.who='${w}';vAufr()">${esc(l)} (${cnt(w)})</button>`).join('')}</div>
+  <div class="card">${a.length?`<div class="tw"><table><tr><th>P</th><th>Eintrag</th><th>Fällig seit</th><th class="r">Betrag</th>${canEdit()?'<th>Aktion</th>':''}</tr>${a.map(r=>`<tr class="click" onclick="editRec('${r.id}')"><td>${pbadge(r.priority)}</td><td><b>${esc(r.title)}</b> <span class="b g">${esc(CAT[r.category])}</span>${r.status==='zu_pruefen'?' '+sbadge(r.status):''}<div class="mut sm">${esc(r.responsible||'nicht zugewiesen')}${r.notes?' · '+esc(String(r.notes).slice(0,140)):''}</div></td><td class="num" style="color:var(--red)">${fd(r.due_date)}<div class="sm mut">${alt(r.due_date)}</div></td><td class="num r">${r.amount_chf!=null?chf(r.amount_chf):''}</td>${canEdit()?`<td><div class="bar" style="margin:0;flex-wrap:wrap">${bt(r.id,'done','Erledigt','')}${bt(r.id,7,'+1 Woche')}${bt(r.id,30,'+1 Monat')}${bt(r.id,'none','Ohne Datum')}</div></td>`:''}</tr>`).join('')}</table></div>`:'<p class="mut">Nichts überfällig. 👍</p>'}</div>
+  <p class="sm mut">Bei Zahlungen bitte nur «Erledigt» wählen, wenn die Zahlung wirklich erfolgt ist. Im Zweifel verschieben.</p>`);
+}
+async function aufr(id,act){
+  const r=S.records.find(x=>x.id===id);if(!r)return;
+  if(act==='done'&&r.category==='zahlung'&&!confirm('«'+r.title+'» wirklich als bezahlt/erledigt markieren?'))return;
+  const p=act==='done'?{status:'erledigt',confirmed_on:today(),notes:[r.notes,'Erledigt beim Aufräumen am '+fd(today())+' ('+S.name+').'].filter(Boolean).join('\n')}:act==='none'?{due_date:null}:{due_date:addDays(today(),act)};
+  const {data,error}=await sb.from('lp_records').update(p).eq('id',id).eq('updated_at',r.updated_at).select('*');
+  if(error)return fail(error);
+  if(!data?.length){toast('Der Eintrag wurde inzwischen geändert. Liste neu geladen.',1);await load();return vAufr()}
+  Object.assign(r,data[0]);toast(act==='done'?'Erledigt':act==='none'?'Fälligkeit entfernt':'Verschoben auf '+fd(p.due_date));vAufr();
 }
 const konto=t=>/^\[AG\]/.test(t.notes||'')?'AG':'GmbH',intern=t=>(t.category||'').startsWith('Interner Transfer');
 function months(){const m={};S.tx.forEach(t=>{if(t.review_state==='duplikat'||konto(t)==='AG'||intern(t))return;const k=t.booking_date.slice(0,7);m[k]??={in:0,out:0};+t.amount_chf>=0?m[k].in+=+t.amount_chf:m[k].out-=+t.amount_chf});return m}

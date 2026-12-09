@@ -128,6 +128,32 @@ async function erinnerung(sb: any) {
   return out;
 }
 
+// Wochenstart (Montag 07:30–10:00 Zürcher Zeit): jede Person mit Push bekommt einmal pro Woche ihre Zahl
+// überfälliger und diese Woche fälliger Einträge (Zuständigkeit über den Vornamen, wie «Meine Aufgaben» in der Zentrale).
+async function wochenstart(sb: any) {
+  const t = zh();
+  if (t.dow !== 1 || t.min < 450 || t.min >= 600) return 0;
+  const { data: ms } = await sb.from("lp_members").select("user_id,display_name,role").in("role", ["admin", "editor"]);
+  const so = new Date(t.montag + "T12:00:00Z"); so.setUTCDate(so.getUTCDate() + 6); const sonntag = so.toISOString().slice(0, 10);
+  const { data: R } = await sb.from("lp_records").select("responsible,due_date,status").neq("status", "erledigt").not("due_date", "is", null).lte("due_date", sonntag);
+  let n = 0;
+  for (const m of ms || []) {
+    const vn = String(m.display_name || "").split(/[\s@]/)[0];
+    if (vn.length < 2) continue;
+    if (!(await einmal(sb, "wochenstart-" + t.montag + "-" + m.user_id))) continue;
+    const re = new RegExp("(^|[^\\p{L}])" + vn.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "($|[^\\p{L}])", "iu");
+    const mine = (R || []).filter((r: any) => re.test(r.responsible || ""));
+    const ueber = mine.filter((r: any) => r.due_date < t.datum).length, woche = mine.length - ueber;
+    if (!ueber && !woche) continue;
+    const { data: subs } = await sb.from("lp_push_subs").select("id,sub").eq("user_id", m.user_id);
+    if (!subs?.length) continue;
+    const teile = [ueber ? ueber + " überfällig" : "", woche ? woche + " diese Woche fällig" : ""].filter(Boolean).join(", ");
+    const r = await senden(sb, subs, { title: "Wochenstart, " + vn, body: teile + (ueber ? ". Tippen zum Aufräumen." : ". Tippen zum Öffnen."), url: ueber ? "./#aufraeumen" : "./#uebersicht", tag: "wochenstart-" + t.montag });
+    n += r.ok;
+  }
+  return n;
+}
+
 // Hintergrundlauf nur mit Cron-Schlüssel (steht in lp_push_config, nur für den Server lesbar) oder als angemeldetes Mitglied
 async function darf(req: Request, sb: any) {
   const h = req.headers.get("x-cron-secret");
@@ -186,6 +212,7 @@ Deno.serve(async (req) => {
   const res: any = { neue_anfragen: 0, gesendet: 0, fehler: 0, warteschlange: 0, zugang: 0, erinnerung: [] };
   try { res.zugang = await zugang(sb); } catch (e) { console.warn("zugang", String(e)); }
   try { res.erinnerung = await erinnerung(sb); } catch (e) { console.warn("erinnerung", String(e)); }
+  try { res.wochenstart = await wochenstart(sb); } catch (e) { console.warn("wochenstart", String(e)); }
   // Warteschlange (lp_push_queue, nur Server): einzelne Mitteilungen, z. B. Tests oder Hinweise
   {
     const { data: q } = await sb.from("lp_push_queue").select("*").is("sent_at", null).order("created_at").limit(20);

@@ -135,7 +135,7 @@ async function wochenstart(sb: any) {
   if (t.dow !== 1 || t.min < 450 || t.min >= 600) return 0;
   const { data: ms } = await sb.from("lp_members").select("user_id,display_name,role").in("role", ["admin", "editor"]);
   const so = new Date(t.montag + "T12:00:00Z"); so.setUTCDate(so.getUTCDate() + 6); const sonntag = so.toISOString().slice(0, 10);
-  const { data: R } = await sb.from("lp_records").select("responsible,due_date,status").neq("status", "erledigt").not("due_date", "is", null).lte("due_date", sonntag);
+  const { data: R } = await sb.from("lp_records").select("responsible,due_date,status").neq("status", "erledigt").neq("category", "event").not("due_date", "is", null).lte("due_date", sonntag);
   let n = 0;
   for (const m of ms || []) {
     const vn = String(m.display_name || "").split(/[\s@]/)[0];

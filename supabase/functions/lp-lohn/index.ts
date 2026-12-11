@@ -22,7 +22,8 @@ const tMin = (t: string) => { if (!t) return null; const [h, m] = String(t).spli
 const stBrutto = (a: string, b: string) => { const i = tMin(a), o = tMin(b); if (i === null || o === null) return null; let d = o - i; if (d < 0) d += 1440; return d > 1200 ? null : d; };
 const stPause = (b: number, p: number | null) => p != null && p > 0 ? p : b >= 540 ? 60 : b >= 420 ? 30 : b >= 330 ? 15 : 0;
 const stName = (s: any, vn: string) => { const n = (s.name || "").toLowerCase().trim(); return n === vn || n === vn.split(/\s+/)[0]; };
-function lgavAbzug(monat: string, h: number) { if (!monat || !(h > 0) || monat < "2026-11") return 0; const voll = h > 91; return monat === "2026-11" ? (voll ? 99 : 49.5) : (voll ? 8.25 : 4.13); }
+// L-GAV: November 2026 kein Abzug (Auftrag Arben 11.12.2026); Dezember 2026 einmalig Jahresbeitrag 2026; ab Januar 2027 monatlich
+function lgavAbzug(monat: string, h: number) { if (!monat || !(h > 0) || monat < "2026-12") return 0; const voll = h > 91; return monat === "2026-12" ? (voll ? 99 : 49.5) : (voll ? 8.25 : 4.13); }
 function calcLohn(ma: any, stamps: any[], monat: string) {
   const vn = (ma.vorname || "").toLowerCase().trim(), mine = stamps.filter((s) => stName(s, vn)); let min = 0, offen = 0;
   mine.forEach((s) => { const b = stBrutto(s.in_time, s.out_time); if (b && b > 0) min += b - stPause(b, s.pause_min); else offen++; });
@@ -57,7 +58,7 @@ async function pdf(ma: any, l: any, monat: string) {
   yy += 10; Bf(1); T("Abzüge Arbeitnehmer", L); line(); Bf(0);
   row("AHV/IV/EO " + f2(LOHN.ahv) + "%", f2(LOHN.ahv) + "%", "", "-CHF " + f2(l.ahv)); row("ALV " + f2(LOHN.alv) + "%", f2(LOHN.alv) + "%", "", "-CHF " + f2(l.alv)); row("KTG " + f2(LOHN.ktg) + "%", f2(LOHN.ktg) + "%", "", "-CHF " + f2(l.ktg));
   if (l.isB) row("Quellensteuer Tarif A0N (" + f2(l.qs) + "%)", f2(l.qs) + "%", "", "-CHF " + f2(l.qst));
-  if (l.lgav) row(monat === "2026-11" ? "L-GAV Vollzugskostenbeitrag Jahr 2026" : "L-GAV Vollzugskostenbeitrag", l.h > 91 ? "CHF 99/Jahr" : "CHF 49.50/Jahr", "", "-CHF " + f2(l.lgav)); line();
+  if (l.lgav) row(monat === "2026-12" ? "L-GAV Vollzugskostenbeitrag Jahr 2026" : "L-GAV Vollzugskostenbeitrag", l.h > 91 ? "CHF 99/Jahr" : "CHF 49.50/Jahr", "", "-CHF " + f2(l.lgav)); line();
   row("Total Abzüge", "", "", "-CHF " + f2(l.abz), 1);
   yy += 10; size = 12; Bf(1); T("Nettolohn", L); T("CHF " + f2(l.netto), R, "r"); size = 9;
   yy += 14; Bf(1); T("Stunden-Übersicht", L); line(); Bf(0); yy += 7; T("Gearbeitete Netto-Stunden", L); T(f2(l.h) + " h", R, "r");
@@ -67,7 +68,7 @@ async function pdf(ma: any, l: any, monat: string) {
   return { bytes: await doc.save(), name };
 }
 
-async function lauf(sb: any, monat: string, ersetzen: boolean) {
+async function lauf(sb: any, monat: string, ersetzen: boolean, ohne: number[] = []) {
   const [y, mo] = monat.split("-").map(Number), bis = `${monat}-${String(new Date(y, mo, 0).getDate()).padStart(2, "0")}`;
   const key = Deno.env.get("STEMPELUHR_KEY") || FALLBACK;
   const get = async (p: string) => { const r = await fetch(`${SU}/rest/v1/${p}`, { method: "GET", headers: { apikey: key, Authorization: `Bearer ${key}` } }); if (!r.ok) throw new Error(`Stempeluhr antwortet mit ${r.status}`); return r.json(); };
@@ -83,6 +84,7 @@ async function lauf(sb: any, monat: string, ersetzen: boolean) {
     const l = calcLohn(ma, stamps as any[], monat);
     if (l.offen) out.offen.push(`${ma.vorname}: ${l.offen} Einsatz ohne Ausstempeln`);
     if (!(l.h > 0)) continue;
+    if (ohne.includes(+ma.id)) { out.bestehend.push(ma.vorname + " (ausgenommen)"); continue; }
     const id = "lohn_" + monat + "_" + ma.id;
     if (hat.has(id) && !ersetzen) { out.bestehend.push(ma.vorname); continue; }
     const { bytes, name } = await pdf(ma, l, monat);
@@ -126,6 +128,9 @@ Deno.serve(async (req) => {
       const st = await g(`stamps?datum=gte.${body.monat}-01&datum=lte.${body.monat}-${new Date(y, mo, 0).getDate()}&select=id,name,datum,in_time,out_time,pause_min`);
       const l = calcLohn(ma, st, body.monat), { bytes } = await pdf(ma, l, body.monat);
       return new Response(bytes, { headers: { "Content-Type": "application/pdf", "x-netto": f2(l.netto), "x-qs": f2(l.qs) } });
+    }
+    if (body.neu && /^\d{4}-\d{2}$/.test(String(body.monat || ""))) { // Monat neu rechnen und Abrechnungen ersetzen (ohne = Mitarbeiter-IDs, die bleiben)
+      try { return json(await lauf(sb, body.monat, true, (body.ohne || []).map(Number))); } catch (e) { return json({ error: String((e as Error)?.message ?? e) }, 500); }
     }
     const p = Object.fromEntries(new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/Zurich", year: "numeric", month: "2-digit", day: "2-digit" }).formatToParts(new Date()).map((x) => [x.type, x.value]));
     if (+p.day > 5) return json({ ruhe: "nur am 1.–5. des Monats" });

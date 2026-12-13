@@ -485,7 +485,7 @@ async function kasseAdd(K){
   if(evs.length>1){const n=prompt('Am '+fd(K.datum)+' gibt es mehrere Events. Zu welchem gehört der Abschluss #'+K.abschluss+' ('+chf(K.brutto)+')?\n\n'+evs.map((e,i)=>(i+1)+') '+e.title).join('\n')+'\n\nNummer eingeben:','1');ev=evs[+n-1];if(!ev)return false}
   if(!ev){const r=await sb.from('lp_records').insert({category:'event',title:'Event '+fd(K.datum)+' (aus Tagesabschluss)',status:'zu_pruefen',priority:'mittel',due_date:K.datum,responsible:'Levent',notes:'Automatisch aus BF-POS-Tagesabschluss angelegt. Eventname und weitere Angaben ergänzen.',details:{kassen:[K]}}).select().single();
     if(r.error){fail(r.error);return false}S.records.push(r.data);toast('Neues Event für '+fd(K.datum)+' angelegt');return true}
-  const d={...(ev.details||{})},alt=d.kassen||[],ks=alt.filter(k=>!(k.abschluss===K.abschluss&&k.terminal===K.terminal));d.kassen=[...ks,K];
+  const d={...(ev.details||{})},alt=d.kassen||[],ks=alt.filter(k=>!(k.abschluss===K.abschluss&&k.terminal===K.terminal||typeof K.abschluss==='number'&&+k.abschluss===K.abschluss));d.kassen=[...ks,K];
   const {error}=await sb.from('lp_records').update({details:d}).eq('id',ev.id);if(error){fail(error);return false}
   ev.details=d;toast('Abschluss #'+K.abschluss+(ks.length<alt.length?' aktualisiert':' übernommen')+': '+ev.title);return true;
 }

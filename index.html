@@ -254,7 +254,7 @@ const HELP={
   aufgaben:['«Meine Aufgaben» zeigt deine und noch nicht zugeteilte Aufgaben; die Auswahl merkt sich das Gerät.','Neue Anfragen, Clubmiete und Offerten aus den Mails landen automatisch hier, zugeteilt an Levent.','Im Eintrag wählst du die Zuständigen per Knopf: Arben, Levent oder beide.'],
   rechnungen:['Offene Lieferantenrechnungen mit Fälligkeit; Rechnungen aus Mails werden alle 10 Minuten übernommen.','«Gestellte Rechnungen» sind Rechnungen, die wir selbst verschickt haben – Guthaben, keine Schulden.','«Bezahlt» heisst: die Zahlung wurde in der Bank gefunden.'],
   finanzen:['«Umsatz» zeigt, was mit Verkauf, Partys, Tickets, Vermietung und Sponsoring eingenommen wurde – pro Monat und pro Party (Kasse).','Kontostand und alle Bankbewegungen seit Gründung der GmbH.','Darlehen, Schulden und die Jahresübersicht stehen weiter unten.','Beträge mit «zu prüfen» sind noch nicht bestätigt.'],
-  events:['Jede Eventabrechnung: Umsatz aus der Kasse, Personal aus der Stempeluhr, Warenaufwand 20 %.','Mit «PDF» lädst du die Abrechnung herunter.'],
+  events:['Jede Eventabrechnung: Umsatz aus der Kasse, Personal aus der Stempeluhr, Warenaufwand 20 %.','Ein Event zählt zum Abend, an dem es beginnt: Freitag 23:00 bis Samstag 05:00 = Freitags-Event. Kassenabschlüsse vom frühen Morgen gehören zum Vorabend.','Mit «PDF» lädst du die Abrechnung herunter.'],
   lieferanten:['Lieferanten, Verträge und Zahlungen getrennt nach Bestellungen und alten Forderungen.','Eine bezahlte Bestellung reduziert keine ältere Forderung.'],
   bestellungen:['Im Bestellrechner die Anzahl pro Artikel eintragen – das Total rechnet sich automatisch.','«Zur Freigabe senden» meldet die Bestellung Arben und Levent; erst nach der Freigabe geht das Mail (ohne Preise) an Stardrinks.','Frist: jeden Mittwoch 12:00. Oben siehst du, ob diese Woche schon bestellt ist.'],
   personal:['Stunden aus der Stempeluhr pro Monat; «Abrechnung erstellen» legt das PDF im Archiv ab.','«Neu erstellen» ersetzt die Abrechnung desselben Monats – kein Doppel.','In den Mitarbeiter-Ordnern findest du Vertrag und Lohnabrechnungen pro Person.'],
@@ -467,7 +467,10 @@ function parseBfpos(txt){
     if(sec==='Produkt'){K.produkte.push({name:a,menge:f(r[1]),umsatz:f(r[2])});continue}
     if(a==='Tagesabschluss')K.betrieb=r[1];else if(a==='Terminal')K.terminal=r[1];else if(/^Zeitraum/.test(a)){K.von=r[1];K.bis=r[2]}else if(/^Abschluss/.test(a))K.abschluss=parseInt(r[1],10);
     else if(/^BAR/.test(a))K.bar=f(r[1]);else if(/^UNBAR/.test(a))K.unbar=f(r[1]);else if(/^Sonstige/.test(a))K.sonstige=f(r[1]);else if(/^Umsatz/.test(a))K.netto=f(r[1]);else if(a==='Trinkgeld')K.trinkgeld=f(r[1]);else if(a==='Belege')K.belege=f(r[1]);else if(/^Total/.test(a))K.brutto=f(r[1])}
-  if(K.von&&!isNaN(new Date(K.von)))K.datum=new Date(K.von).toLocaleDateString('sv-SE',{timeZone:'Europe/Zurich'});
+  /* Geschäftstag = Abend, an dem die Nacht beginnt: Freitagnacht bis Samstagmorgen zählt zum Freitag.
+     Massgebend ist das Ende des Zeitraums minus 12 h (05:00 Sa → Fr), ohne Ende der Beginn minus 6 h. */
+  const gt=K.bis&&!isNaN(new Date(K.bis))?new Date(new Date(K.bis)-12*36e5):K.von&&!isNaN(new Date(K.von))?new Date(new Date(K.von)-6*36e5):null;
+  if(gt)K.datum=gt.toLocaleDateString('sv-SE',{timeZone:'Europe/Zurich'});
   ['bar','unbar','sonstige','netto','trinkgeld','brutto'].forEach(k=>K[k]??=0);
   const c=(x,y)=>Math.abs(x-y)<0.006;
   K.ok=K.abschluss>0&&!!K.datum&&c(K.bar+K.unbar+K.sonstige,K.netto)&&c(K.netto+K.trinkgeld,K.brutto);
@@ -476,7 +479,9 @@ function parseBfpos(txt){
 async function kasseAdd(K){
   if(!K||!(K.abschluss>0)||!K.datum){toast('Tagesabschluss nicht lesbar',1);return false}
   if(!K.ok&&!confirm('Abschluss #'+K.abschluss+': Bar + Karten + Sonstige ergeben nicht den Umsatz, oder Umsatz + Trinkgeld nicht das Total. Die Datei könnte unvollständig sein.\n\nTrotzdem übernehmen?'))return false;
-  let evs=S.records.filter(r=>r.category==='event'&&r.due_date===K.datum),ev=evs[0];
+  /* mehrere Events am selben Tag: das Abend-/Nacht-Event (späteste Uhrzeit im Titel) zuerst vorschlagen */
+  const evT=r=>{const m=(r.title||'').match(/(\d{1,2}):(\d{2})/);if(!m)return 20;const h=+m[1];return h<6?h+24:h};
+  let evs=S.records.filter(r=>r.category==='event'&&r.due_date===K.datum).sort((x,y)=>evT(y)-evT(x)),ev=evs[0];
   if(evs.length>1){const n=prompt('Am '+fd(K.datum)+' gibt es mehrere Events. Zu welchem gehört der Abschluss #'+K.abschluss+' ('+chf(K.brutto)+')?\n\n'+evs.map((e,i)=>(i+1)+') '+e.title).join('\n')+'\n\nNummer eingeben:','1');ev=evs[+n-1];if(!ev)return false}
   if(!ev){const r=await sb.from('lp_records').insert({category:'event',title:'Event '+fd(K.datum)+' (aus Tagesabschluss)',status:'zu_pruefen',priority:'mittel',due_date:K.datum,responsible:'Levent',notes:'Automatisch aus BF-POS-Tagesabschluss angelegt. Eventname und weitere Angaben ergänzen.',details:{kassen:[K]}}).select().single();
     if(r.error){fail(r.error);return false}S.records.push(r.data);toast('Neues Event für '+fd(K.datum)+' angelegt');return true}

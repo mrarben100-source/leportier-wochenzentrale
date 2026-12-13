@@ -476,13 +476,13 @@ function parseBfpos(txt){
   K.ok=K.abschluss>0&&!!K.datum&&c(K.bar+K.unbar+K.sonstige,K.netto)&&c(K.netto+K.trinkgeld,K.brutto);
   return K;
 }
-async function kasseAdd(K){
+async function kasseAdd(K,auto){
   if(!K||!(K.abschluss>0)||!K.datum){toast('Tagesabschluss nicht lesbar',1);return false}
-  if(!K.ok&&!confirm('Abschluss #'+K.abschluss+': Bar + Karten + Sonstige ergeben nicht den Umsatz, oder Umsatz + Trinkgeld nicht das Total. Die Datei könnte unvollständig sein.\n\nTrotzdem übernehmen?'))return false;
+  if(!K.ok&&(auto||!confirm('Abschluss #'+K.abschluss+': Bar + Karten + Sonstige ergeben nicht den Umsatz, oder Umsatz + Trinkgeld nicht das Total. Die Datei könnte unvollständig sein.\n\nTrotzdem übernehmen?')))return false;
   /* mehrere Events am selben Tag: das Abend-/Nacht-Event (späteste Uhrzeit im Titel) zuerst vorschlagen */
   const evT=r=>{const m=(r.title||'').match(/(\d{1,2}):(\d{2})/);if(!m)return 20;const h=+m[1];return h<6?h+24:h};
   let evs=S.records.filter(r=>r.category==='event'&&r.due_date===K.datum).sort((x,y)=>evT(y)-evT(x)),ev=evs[0];
-  if(evs.length>1){const n=prompt('Am '+fd(K.datum)+' gibt es mehrere Events. Zu welchem gehört der Abschluss #'+K.abschluss+' ('+chf(K.brutto)+')?\n\n'+evs.map((e,i)=>(i+1)+') '+e.title).join('\n')+'\n\nNummer eingeben:','1');ev=evs[+n-1];if(!ev)return false}
+  if(evs.length>1&&!auto){const n=prompt('Am '+fd(K.datum)+' gibt es mehrere Events. Zu welchem gehört der Abschluss #'+K.abschluss+' ('+chf(K.brutto)+')?\n\n'+evs.map((e,i)=>(i+1)+') '+e.title).join('\n')+'\n\nNummer eingeben:','1');ev=evs[+n-1];if(!ev)return false}
   if(!ev){const r=await sb.from('lp_records').insert({category:'event',title:'Event '+fd(K.datum)+' (aus Tagesabschluss)',status:'zu_pruefen',priority:'mittel',due_date:K.datum,responsible:'Levent',notes:'Automatisch aus BF-POS-Tagesabschluss angelegt. Eventname und weitere Angaben ergänzen.',details:{kassen:[K]}}).select().single();
     if(r.error){fail(r.error);return false}S.records.push(r.data);toast('Neues Event für '+fd(K.datum)+' angelegt');return true}
   const d={...(ev.details||{})},alt=d.kassen||[],ks=alt.filter(k=>!(k.abschluss===K.abschluss&&k.terminal===K.terminal||typeof K.abschluss==='number'&&+k.abschluss===K.abschluss));d.kassen=[...ks,K];
@@ -1234,7 +1234,7 @@ async function mailTake(uid,auto){
     const isPdf=f.type==='application/pdf',isCsv=/\.csv$/i.test(f.name),pos=/bfpos/i.test(d.from_address)||/^tagesabschluss/i.test(f.name),cat=pos?'Eventabrechnungen':'Lieferantenrechnungen',key='mail-'+uid+'-'+safe(f.name);
     if(auto&&!isPdf&&!(isCsv&&pos))continue;
     const bytes=Uint8Array.from(atob(f.b64),c=>c.charCodeAt(0));
-    if(isCsv){if(pos){const K=parseBfpos(new TextDecoder().decode(bytes));if(await kasseAdd(K))log.push('Tagesabschluss #'+K.abschluss+' ('+chf(K.brutto)+') dem Event vom '+fd(K.datum)+' zugeordnet')}continue}
+    if(isCsv){if(pos){const K=parseBfpos(new TextDecoder().decode(bytes));if(await kasseAdd(K,auto))log.push('Tagesabschluss #'+K.abschluss+' ('+chf(K.brutto)+') dem Event vom '+fd(K.datum)+' zugeordnet')}continue}
     let doc=S.docs.find(x=>x.library_file_id===mailDocId(uid,f.name)||(x.file_name===f.name&&+x.size_bytes===bytes.length&&x.storage_path));
     if(!doc){const p=spath(cat,f.name),u=await sb.storage.from('lp-dokumente').upload(p,new Blob([bytes],{type:f.type}),{contentType:f.type});if(u.error){log.push('«'+f.name+'»: Upload fehlgeschlagen ('+u.error.message+')');continue}
       const r=await sb.from('lp_documents').insert({library_file_id:mailDocId(uid,f.name),file_name:f.name,category:cat,state:'in_supabase',storage_path:p,doc_date:when,modified_on:today(),size_bytes:bytes.length,notes:src.slice(0,300)}).select(DC).single();

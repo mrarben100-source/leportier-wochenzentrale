@@ -25,7 +25,13 @@ function parsePos(t: string) {
   if (!/Tagesabschluss/i.test(t) || !/Umsatz \(Netto\)/i.test(t)) return null;
   const dm = t.match(/(\d{1,2})\.\s*(Januar|Februar|März|April|Mai|Juni|Juli|August|September|Oktober|November|Dezember)\s+(\d{4})/i);
   if (!dm) return null;
-  const datum = `${dm[3]}-${MON[dm[2].toLowerCase()]}-${dm[1].padStart(2, "0")}`;
+  let datum = `${dm[3]}-${MON[dm[2].toLowerCase()]}-${dm[1].padStart(2, "0")}`;
+  // Geschäftstag: Die Abrechnung kommt meist um ca. 05:00 am Morgen nach dem Event. Ist sie am selben Tag
+  // vor 12:00 erstellt, gehört sie zum Vorabend (Freitagnacht bis Samstagmorgen = Freitag).
+  const er = t.match(/Erstellt:?\s*(\d{1,2})\.(\d{1,2})\.(\d{4}),?\s*(\d{1,2}):(\d{2})/i);
+  if (er && `${er[3]}-${er[2].padStart(2, "0")}-${er[1].padStart(2, "0")}` === datum && +er[4] < 12) {
+    const v = new Date(datum + "T12:00:00Z"); v.setUTCDate(v.getUTCDate() - 1); datum = v.toISOString().slice(0, 10);
+  }
   const val = (label: RegExp) => { const m = t.match(new RegExp(label.source + "\\s*\\n?\\s*CHF\\s*([\\d'’.,]+)", "i")); return m ? amt(m[1]) : null; };
   let netto = val(/Umsatz \(Netto\)/), tg = val(/Trinkgeld/), brutto = val(/Total \(Brutto\)/);
   // Foto-Layout: Überschriften in einer Zeile, Werte in der nächsten («CHF 876.00 CHF 12.50 CHF 888.50 61»)
@@ -57,7 +63,11 @@ async function posToEvent(sb: any, d: any, t: string) {
   }
   let ev: any = null;
   if (d.record_id) { const { data } = await sb.from("lp_records").select("id,category,title,details,notes,due_date").eq("id", d.record_id).maybeSingle(); if (data?.category === "event") ev = data; }
-  if (!ev) { const { data } = await sb.from("lp_records").select("id,category,title,details,notes,due_date").eq("category", "event").eq("due_date", K.datum); if ((data ?? []).length === 1) ev = data[0]; else return "kein eindeutiges Event am " + K.datum; }
+  if (!ev) { const { data } = await sb.from("lp_records").select("id,category,title,details,notes,due_date").eq("category", "event").eq("due_date", K.datum); 
+    // mehrere Events am Tag: das Abend-/Nacht-Event (späteste Uhrzeit im Titel) nehmen
+    const evT = (r: any) => { const m = (r.title || "").match(/(\d{1,2}):(\d{2})/); if (!m) return 20; const h = +m[1]; return h < 6 ? h + 24 : h; };
+    const L = (data ?? []).sort((x: any, y: any) => evT(y) - evT(x));
+    if (!L.length) return "kein Event am " + K.datum; ev = L[0]; }
   const sameDay = (await sb.from("lp_records").select("id", { count: "exact", head: true }).eq("category", "event").eq("due_date", K.datum)).count ?? 1;
   const det = { ...(ev.details || {}) }, alt: any[] = det.kassen || [];
   // Werte aus genau diesem Dokument ersetzen, andere Kassenabschlüsse bleiben

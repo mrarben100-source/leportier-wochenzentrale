@@ -23,6 +23,16 @@ const MON: Record<string, string> = { januar: "01", februar: "02", "märz": "03"
 const amt = (s: string) => parseFloat(s.replace(/['’\s]/g, "").replace(",", "."));
 function parsePos(t: string) {
   if (!/Tagesabschluss/i.test(t) || !/Umsatz \(Netto\)/i.test(t)) return null;
+  // Einzelterminal-PDF: «Zeitraum: 12.12.2026, 05:00:00 – 13.12.2026, 05:00:00» → Geschäftstag = Ende − 12 h
+  const zt = t.match(/Zeitraum:?\s*(\d{1,2})\.(\d{1,2})\.(\d{4}),?\s*(\d{1,2}):(\d{2})(?::\d{2})?\s*[–-]\s*(\d{1,2})\.(\d{1,2})\.(\d{4}),?\s*(\d{1,2}):(\d{2})/i);
+  const termNr = t.match(/Terminal\s+([A-Z0-9-]{6,})/)?.[1], abNr = t.match(/Abschluss\s*#\s*(\d+)/i)?.[1];
+  if (zt && termNr && abNr) {
+    const g = new Date(Date.UTC(+zt[8], +zt[7] - 1, +zt[6], +zt[9], +zt[10]) - 12 * 3600e3).toISOString().slice(0, 10);
+    const K = parseSumme(t);
+    if (!K) return null;
+    return { ...K, quelle: "bfpos-pdf", datum: g, terminal: "nexgo N6 (" + termNr + ")", abschluss: +abNr,
+      zeitraum: `${zt[1]}.${zt[2]}. ${zt[4]}:${zt[5]} – ${zt[6]}.${zt[7]}. ${zt[9]}:${zt[10]}` };
+  }
   const dm = t.match(/(\d{1,2})\.\s*(Januar|Februar|März|April|Mai|Juni|Juli|August|September|Oktober|November|Dezember)\s+(\d{4})/i);
   if (!dm) return null;
   let datum = `${dm[3]}-${MON[dm[2].toLowerCase()]}-${dm[1].padStart(2, "0")}`;
@@ -32,6 +42,12 @@ function parsePos(t: string) {
   if (er && `${er[3]}-${er[2].padStart(2, "0")}-${er[1].padStart(2, "0")}` === datum && +er[4] < 12) {
     const v = new Date(datum + "T12:00:00Z"); v.setUTCDate(v.getUTCDate() - 1); datum = v.toISOString().slice(0, 10);
   }
+  const S = parseSumme(t);
+  if (!S) return null;
+  const zr = t.match(/(\d{1,2}:\d{2})\s*[–-]\s*(\d{1,2}:\d{2})/);
+  return { ...S, quelle: "bfpos-pdf", datum, terminal: "alle Terminals (PDF)", abschluss: datum.slice(8) + "." + datum.slice(5, 7) + ".", zeitraum: zr ? zr[1] + "–" + zr[2] : null };
+}
+function parseSumme(t: string) {
   const val = (label: RegExp) => { const m = t.match(new RegExp(label.source + "\\s*\\n?\\s*CHF\\s*([\\d'’.,]+)", "i")); return m ? amt(m[1]) : null; };
   let netto = val(/Umsatz \(Netto\)/), tg = val(/Trinkgeld/), brutto = val(/Total \(Brutto\)/);
   // Foto-Layout: Überschriften in einer Zeile, Werte in der nächsten («CHF 876.00 CHF 12.50 CHF 888.50 61»)
@@ -39,16 +55,15 @@ function parsePos(t: string) {
   if (row) { netto = amt(row[1]); tg = amt(row[2]); brutto = amt(row[3]); }
   if (netto == null) return null;
   // Zahlungsmethoden: «CARD 106 CHF 1698.00 CHF 34.75 CHF 1732.75»
-  const sec = t.split(/Nach Zahlungsmethode/i)[1]?.split(/Nach Mitarbeiter|Total \d/i)[0] ?? "";
+  const sec = t.split(/Nach Zahlungsmethode|Zahlungsmethoden/i)[1]?.split(/Nach Mitarbeiter|Top Produkte|Total \d/i)[0] ?? "";
   let bar = 0, unbar = 0, sonst = 0;
   for (const m of sec.matchAll(/([A-ZÄÖÜa-zäöü_ ]+?)\s+(\d+)\s+CHF\s*([\d'’.,]+)\s+CHF\s*([\d'’.,]+)\s+CHF\s*([\d'’.,]+)/g)) {
     const meth = m[1].trim().toUpperCase(), u = amt(m[3]);
     if (/^(BAR|CASH)/.test(meth)) bar += u; else if (/CARD|KARTE|DEBIT|CREDIT|MAESTRO|VISA|MASTER/.test(meth)) unbar += u; else sonst += u;
   }
   if (Math.abs(bar + unbar + sonst - netto) > 0.05) { unbar = netto - bar - sonst; }
-  const zr = t.match(/(\d{1,2}:\d{2})\s*[–-]\s*(\d{1,2}:\d{2})/);
   const belege = row?.[4] ? +row[4] : +(t.match(/Belege\s*\n?\s*(\d+)/i)?.[1] ?? 0);
-  return { quelle: "bfpos-pdf", datum, terminal: "alle Terminals (PDF)", abschluss: datum.slice(8) + "." + datum.slice(5, 7) + ".", bar: Math.round(bar * 100) / 100, unbar: Math.round(unbar * 100) / 100, sonstige: Math.round(sonst * 100) / 100, netto, trinkgeld: tg ?? 0, brutto: brutto ?? netto + (tg ?? 0), belege, zeitraum: zr ? zr[1] + "–" + zr[2] : null, produkte: [], methoden: [], mwst: [], ok: true };
+  return { bar: Math.round(bar * 100) / 100, unbar: Math.round(unbar * 100) / 100, sonstige: Math.round(sonst * 100) / 100, netto, trinkgeld: tg ?? 0, brutto: brutto ?? netto + (tg ?? 0), belege, produkte: [] as any[], methoden: [] as any[], mwst: [] as any[], ok: true };
 }
 async function posToEvent(sb: any, d: any, t: string) {
   const K = parsePos(t);
@@ -70,6 +85,7 @@ async function posToEvent(sb: any, d: any, t: string) {
     if (!L.length) return "kein Event am " + K.datum; ev = L[0]; }
   const sameDay = (await sb.from("lp_records").select("id", { count: "exact", head: true }).eq("category", "event").eq("due_date", K.datum)).count ?? 1;
   const det = { ...(ev.details || {}) }, alt: any[] = det.kassen || [];
+  if (typeof K.abschluss === "number" && alt.some((k) => +k.abschluss === K.abschluss && k.doc !== d.library_file_id)) return "Abschluss #" + K.abschluss + " schon erfasst";
   // Werte aus genau diesem Dokument ersetzen, andere Kassenabschlüsse bleiben
   const rest = alt.filter((k) => k.doc !== d.library_file_id && !(k.quelle === "bfpos-pdf" && k.datum === K.datum && !k.doc && k.terminal === K.terminal));
   det.kassen = [...rest, { ...K, doc: d.library_file_id }];

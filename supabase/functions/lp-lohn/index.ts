@@ -11,7 +11,9 @@ import { PDFDocument, StandardFonts, rgb } from "npm:pdf-lib@1.17.1";
 const cors = { "Access-Control-Allow-Origin": "https://mrarben100-source.github.io", "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type, x-cron-secret", "Access-Control-Allow-Methods": "POST, OPTIONS" };
 const json = (b: unknown, s = 200) => new Response(JSON.stringify(b), { status: s, headers: { ...cors, "Content-Type": "application/json" } });
 const SU = "https://kkpuysjkixsddrsxpdrm.supabase.co";
-const FALLBACK = "sb_publishable_RGRonhL13HHjANoHSg5wxw_EUg3qRFr"; // öffentlicher Schlüssel der Stempeluhr (nur lesen)
+const FALLBACK = "sb_publishable_RGRonhL13HHjANoHSg5wxw_EUg3qRFr"; // öffentlicher Schlüssel der Stempeluhr (bleibt apikey)
+// Zugriffsschlüssel der Stempeluhr (Secret STEMPELUHR_KEY) geht als x-admin-key mit.
+const suHeaders = (): Record<string, string> => { const k = Deno.env.get("STEMPELUHR_KEY"); return { apikey: FALLBACK, Authorization: `Bearer ${FALLBACK}`, ...(k ? { "x-admin-key": k } : {}) }; };
 const MON = ["Januar", "Februar", "März", "April", "Mai", "Juni", "Juli", "August", "September", "Oktober", "November", "Dezember"];
 const LOHN = { premium: ["alicia", "tuana"], satzPremium: 20.44, satz: 18.77, ferien: 10.65, feiertag: 2.27, dm: 8.33, ahv: 5.30, alv: 1.10, ktg: 1.13 };
 /* Quellensteuer Kanton Bern 2026, Tarif A0N, [Obergrenze CHF, Satz %]. Satzbestimmend: Bruttostundenlohn × 182 h
@@ -70,8 +72,7 @@ async function pdf(ma: any, l: any, monat: string) {
 
 async function lauf(sb: any, monat: string, ersetzen: boolean, ohne: number[] = []) {
   const [y, mo] = monat.split("-").map(Number), bis = `${monat}-${String(new Date(y, mo, 0).getDate()).padStart(2, "0")}`;
-  const key = Deno.env.get("STEMPELUHR_KEY") || FALLBACK;
-  const get = async (p: string) => { const r = await fetch(`${SU}/rest/v1/${p}`, { method: "GET", headers: { apikey: key, Authorization: `Bearer ${key}` } }); if (!r.ok) throw new Error(`Stempeluhr antwortet mit ${r.status}`); return r.json(); };
+  const get = async (p: string) => { const r = await fetch(`${SU}/rest/v1/${p}`, { method: "GET", headers: suHeaders() }); if (!r.ok) throw new Error(`Stempeluhr antwortet mit ${r.status}`); return r.json(); };
   const [mitarbeiter, stamps] = await Promise.all([
     get("mitarbeiter?select=id,vorname,nachname,strasse,plz,ort,geburtsdatum,auslaenderausweis,ahv_nr&order=vorname"),
     get(`stamps?datum=gte.${monat}-01&datum=lte.${bis}&select=id,name,datum,in_time,out_time,pause_min&order=datum`),
@@ -122,8 +123,8 @@ Deno.serve(async (req) => {
     const { data } = await sb.from("lp_push_config").select("cron_secret").eq("id", 1).maybeSingle();
     if (!data?.cron_secret || cron !== data.cron_secret) return json({ error: "Nicht erlaubt" }, 401);
     if (body.probe && /^\d{4}-\d{2}$/.test(String(body.monat || ""))) { // Testansicht: rechnet und liefert ein PDF, speichert nichts
-      const key = Deno.env.get("STEMPELUHR_KEY") || FALLBACK, [y, mo] = body.monat.split("-").map(Number);
-      const g = async (p: string) => (await fetch(`${SU}/rest/v1/${p}`, { headers: { apikey: key, Authorization: `Bearer ${key}` } })).json();
+      const [y, mo] = body.monat.split("-").map(Number);
+      const g = async (p: string) => (await fetch(`${SU}/rest/v1/${p}`, { method: "GET", headers: suHeaders() })).json();
       const ma = (await g(`mitarbeiter?id=eq.${+body.probe}&select=id,vorname,nachname,strasse,plz,ort,geburtsdatum,auslaenderausweis,ahv_nr`))[0];
       const st = await g(`stamps?datum=gte.${body.monat}-01&datum=lte.${body.monat}-${new Date(y, mo, 0).getDate()}&select=id,name,datum,in_time,out_time,pause_min`);
       const l = calcLohn(ma, st, body.monat), { bytes } = await pdf(ma, l, body.monat);

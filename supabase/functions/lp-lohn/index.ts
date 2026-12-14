@@ -1,13 +1,20 @@
 import { createClient } from "npm:@supabase/supabase-js@2";
 import webpush from "npm:web-push@3.6.7";
 import { PDFDocument, StandardFonts, rgb } from "npm:pdf-lib@1.17.1";
+import { ImapFlow } from "npm:imapflow@1.0.171";
+import MailComposer from "npm:nodemailer@6.9.16/lib/mail-composer/index.js";
 
 // Monatliche Lohnabrechnungen automatisch (pg_cron täglich; läuft nur am 1.–5. des Monats für den Vormonat, einmal):
 // liest die Stempeluhr NUR (GET), rechnet wie die Zentrale (calcLohn in index.html) und legt pro Person das PDF
 // im Archiv «Lohnabrechnungen» ab (lohn_JJJJ-MM_<id>). Bestehende Abrechnungen werden NICHT überschrieben.
 // Danach Push an die Admins mit Zusammenfassung und Hinweisen (nicht ausgestempelt, Stempelname ohne Stammdaten).
 // Es wird nichts ausbezahlt und nichts versendet.
-// Manuell (nur Admin): { monat: "JJJJ-MM", ersetzen?: true }.
+// Lohnlauf (danach automatisch, oder manuell { monat, lohnlauf: true }): Lohnliste (CSV), Quellensteuer-Liste A0N (CSV),
+// Zahlungsdatei pain.001 (SALA) zum selbst Hochladen im E-Banking und Mail-Entwürfe mit der Lohnabrechnung im Postfach
+// (Ordner Entwürfe). Es wird NICHTS bezahlt und NICHTS gesendet.
+// Personal pro Event (täglich): Stempelzeiten der letzten 30 Tage werden den Events zugeordnet und als Personalkosten
+// (Bruttolohn) eingetragen. Von Hand erfasste oder korrigierte Werte werden nie überschrieben.
+// Manuell (nur Admin): { monat: "JJJJ-MM", ersetzen?: true } | { monat, lohnlauf: true } | { personal: true }.
 const cors = { "Access-Control-Allow-Origin": "https://mrarben100-source.github.io", "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type, x-cron-secret", "Access-Control-Allow-Methods": "POST, OPTIONS" };
 const json = (b: unknown, s = 200) => new Response(JSON.stringify(b), { status: s, headers: { ...cors, "Content-Type": "application/json" } });
 const SU = "https://kkpuysjkixsddrsxpdrm.supabase.co";
@@ -35,6 +42,189 @@ function calcLohn(ma: any, stamps: any[], monat: string) {
 }
 const safe = (n: string) => n.normalize("NFKD").replace(/[^\w.\-]+/g, "_").slice(-90);
 const f2 = (v: number) => v.toFixed(2);
+
+const zDate = (d = new Date()) => new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/Zurich", year: "numeric", month: "2-digit", day: "2-digit" }).format(d);
+const addDay = (s: string, n: number) => new Date(Date.parse(s + "T12:00:00Z") + n * 864e5).toISOString().slice(0, 10);
+const fdat = (s: string) => s ? s.split("-").reverse().join(".") : "";
+const suGet = async (p: string) => { const r = await fetch(`${SU}/rest/v1/${p}`, { method: "GET", headers: suHeaders() }); if (!r.ok) throw new Error(`Stempeluhr antwortet mit ${r.status}`); return r.json(); };
+const findMa = (mitarbeiter: any[], s: any) => mitarbeiter.find((m) => stName(s, (m.vorname || "").toLowerCase().trim()));
+
+/* ---------- Personal pro Event (gleiche Regeln wie die Zentrale: evStaff/stampEvent in index.html) ---------- */
+const evZaehlt = (r: any) => r.category === "event" && !/^Kein Event/i.test(r.title || "") && !r.details?.verschoben_nach;
+const evStartMin = (r: any) => { const m = (r.title || "").match(/(\d{1,2}):(\d{2})/); if (!m) return 1200; const h = +m[1]; return (h < 6 ? h + 24 : h) * 60 + +m[2]; };
+const hmMin = (t: string) => { const m = String(t || "").match(/(\d{1,2}):(\d{2})/); if (!m) return null; const h = +m[1]; return (h < 6 ? h + 24 : h) * 60 + +m[2]; };
+function stampEvent(s: any, evs: any[]) { const m = hmMin(s.in_time); if (m == null || evs.length < 2) return evs[0]?.id; const L = [...evs].sort((x, y) => evStartMin(x) - evStartMin(y)); let e = L[0]; for (const x of L) if (evStartMin(x) <= m + 90) e = x; return e.id; }
+const r2 = (v: number) => Math.round(v * 100) / 100;
+
+async function personalAuto(sb: any) {
+  const heute = zDate(), von = addDay(heute, -30), bis = addDay(heute, -1);
+  const { data: evAll, error } = await sb.from("lp_records").select("id,title,due_date,category,status,details,notes").eq("category", "event").gte("due_date", von).lte("due_date", addDay(heute, 1));
+  if (error) throw error;
+  const evs = (evAll || []).filter(evZaehlt), ziel = evs.filter((r: any) => r.due_date <= bis);
+  const out: any[] = [];
+  if (!ziel.length) return out;
+  const [mitarbeiter, stamps] = await Promise.all([
+    suGet("mitarbeiter?select=id,vorname,nachname&order=vorname"),
+    suGet(`stamps?datum=gte.${von}&datum=lte.${heute}&select=id,name,datum,in_time,out_time,pause_min&order=datum`),
+  ]);
+  for (const r of ziel) {
+    const d = r.details || {};
+    if (Object.keys(d.personal_korrektur || {}).length || (d.personal_extra || []).length) continue; // im Event von Hand angepasst
+    if (d.kosten_personal != null && d.kosten_personal !== "" && !d.personal_auto) continue;       // von Hand erfasst
+    const same = evs.filter((x: any) => x.due_date === r.due_date), next = addDay(r.due_date, 1), nextEv = evs.some((x: any) => x.due_date === next);
+    // Stempel des Tages; Stempel 00:00–05:59 am Folgetag zählen dazu, wenn dort kein eigenes Event ist
+    let st = (stamps as any[]).filter((s) => s.datum === r.due_date || (!nextEv && s.datum === next && (tMin(s.in_time) ?? 999) < 360));
+    if (same.length > 1) st = st.filter((s) => stampEvent(s, same) === r.id);
+    if (!st.length) continue;
+    const offen = st.filter((s) => !(stBrutto(s.in_time, s.out_time)! > 0));
+    if (offen.length && r.due_date > addDay(heute, -3)) continue; // noch nicht alle ausgestempelt: warten
+    const rows = st.filter((s) => stBrutto(s.in_time, s.out_time)! > 0).map((s) => {
+      const b = stBrutto(s.in_time, s.out_time)!, p = stPause(b, s.pause_min), h = (b - p) / 60, ma = findMa(mitarbeiter as any[], s);
+      const vn = (ma?.vorname || s.name || "").toLowerCase().trim(), satz = LOHN.premium.includes(vn) ? LOHN.satzPremium : LOHN.satz, arb = h * satz;
+      const brutto = (arb + arb * LOHN.ferien / 100 + arb * LOHN.feiertag / 100) * (1 + LOHN.dm / 100);
+      const n = ma ? ma.vorname : (s.name || "?");
+      return { n: n.charAt(0).toUpperCase() + n.slice(1), z: `${String(s.in_time).slice(0, 5)}–${String(s.out_time).slice(0, 5)}`, h, brutto, ok: !!ma };
+    });
+    if (!rows.length) continue;
+    const H = r2(rows.reduce((a, x) => a + x.h, 0)), L = r2(rows.reduce((a, x) => a + x.brutto, 0)), N = new Set(rows.map((x) => x.n.toLowerCase())).size;
+    if (d.personal_auto && +d.kosten_personal === L && +d.personalstunden === H && +d.personal_anzahl === N) continue;
+    const ohne = rows.filter((x) => !x.ok).map((x) => x.n);
+    const txt = `${fdat(heute)}: Personal automatisch aus Stempeluhr: ${rows.map((x) => x.n + " " + x.z).join(", ")} – ${H.toFixed(2)} h, Bruttolohn CHF ${L.toFixed(2)}` +
+      (ohne.length ? ` (ohne Stammdaten, mit CHF ${LOHN.satz} gerechnet: ${ohne.join(", ")})` : "") + (offen.length ? ` (${offen.length} Einsatz ohne Ausstempeln nicht gezählt)` : "") + ".";
+    const { error: e2 } = await sb.from("lp_records").update({ details: { ...d, personalstunden: H, kosten_personal: L, personal_anzahl: N, personal_auto: true, personal_stand: heute }, notes: ((r.notes || "") + "\n" + txt).trim() }).eq("id", r.id);
+    if (e2) throw e2;
+    out.push({ id: r.id, event: r.title, datum: r.due_date, stunden: H, lohn: L, personen: N, vorher: d.kosten_personal ?? null });
+  }
+  return out;
+}
+
+/* ---------- Lohnlauf: Lohnliste, Quellensteuer-Liste, Zahlungsdatei pain.001, Mail-Entwürfe ---------- */
+const FIRMA = { name: "PrimeVibes GmbH", strasse: "Aarbergergasse", nr: "35", plz: "3011", ort: "Bern", iban: "CH6806300507641340907" };
+const csvCell = (v: unknown) => { const t = String(v ?? ""); return /[;"\n]/.test(t) ? '"' + t.replace(/"/g, '""') + '"' : t; };
+const csv = (rows: unknown[][]) => "\uFEFF" + rows.map((r) => r.map(csvCell).join(";")).join("\r\n") + "\r\n";
+const xe = (t: unknown) => String(t ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+const latin = (t: string, n = 70) => t.normalize("NFC").replace(/[^\x20-\x7E\u00A0-\u00FF]/g, "").slice(0, n);
+function ibanOk(i: string) { if (!/^[A-Z]{2}\d{2}[A-Z0-9]{11,30}$/.test(i)) return false; const t = (i.slice(4) + i.slice(0, 4)).replace(/[A-Z]/g, (c) => String(c.charCodeAt(0) - 55)); let r = 0; for (const c of t) r = (r * 10 + +c) % 97; return r === 1; }
+function werktag(s: string) { let d = s; for (;;) { const w = new Date(d + "T12:00:00Z").getUTCDay(); if (w !== 0 && w !== 6) return d; d = addDay(d, 1); } }
+function strasseNr(s: string) { const m = String(s || "").trim().match(/^(.*?)[\s,]+(\d+[a-zA-Z]?)$/); return m ? { str: m[1], nr: m[2] } : { str: String(s || "").trim(), nr: "" }; }
+
+function pain001(monat: string, zahl: any[]) {
+  const [y, mo] = monat.split("-").map(Number), jetzt = new Date().toISOString().slice(0, 19), id = "LOHN-" + monat + "-" + Date.now().toString(36).toUpperCase();
+  const zahltag = new Date(Date.UTC(mo === 12 ? y + 1 : y, mo === 12 ? 0 : mo, 1)).toISOString().slice(0, 10), heute = zDate();
+  const ausf = werktag(zahltag > heute ? zahltag : addDay(heute, 1)), sum = zahl.reduce((a, z) => a + Math.round(z.betrag * 100), 0) / 100;
+  const tx = zahl.map((z, i) => `      <CdtTrfTxInf>
+        <PmtId><InstrId>${xe(id)}-${i + 1}</InstrId><EndToEndId>${xe(("LOHN" + monat.replace("-", "") + "-" + z.id).slice(0, 35))}</EndToEndId></PmtId>
+        <Amt><InstdAmt Ccy="CHF">${z.betrag.toFixed(2)}</InstdAmt></Amt>
+        <Cdtr><Nm>${xe(latin(z.name))}</Nm><PstlAdr>${z.str ? `<StrtNm>${xe(latin(z.str))}</StrtNm>` : ""}${z.nr ? `<BldgNb>${xe(latin(z.nr, 16))}</BldgNb>` : ""}${z.plz ? `<PstCd>${xe(latin(String(z.plz), 16))}</PstCd>` : ""}<TwnNm>${xe(latin(z.ort || "Bern", 35))}</TwnNm><Ctry>CH</Ctry></PstlAdr></Cdtr>
+        <CdtrAcct><Id><IBAN>${z.iban}</IBAN></Id></CdtrAcct>
+        <RmtInf><Ustrd>${xe(latin("Lohn " + MON[mo - 1] + " " + y, 140))}</Ustrd></RmtInf>
+      </CdtTrfTxInf>`).join("\n");
+  return { ausf, sum, xml: `<?xml version="1.0" encoding="UTF-8"?>
+<Document xmlns="urn:iso:std:iso:20022:tech:xsd:pain.001.001.09">
+  <CstmrCdtTrfInitn>
+    <GrpHdr><MsgId>${xe(id)}</MsgId><CreDtTm>${jetzt}</CreDtTm><NbOfTxs>${zahl.length}</NbOfTxs><CtrlSum>${sum.toFixed(2)}</CtrlSum><InitgPty><Nm>${FIRMA.name}</Nm></InitgPty></GrpHdr>
+    <PmtInf>
+      <PmtInfId>${xe(id)}-1</PmtInfId><PmtMtd>TRF</PmtMtd><BtchBookg>true</BtchBookg><NbOfTxs>${zahl.length}</NbOfTxs><CtrlSum>${sum.toFixed(2)}</CtrlSum>
+      <PmtTpInf><CtgyPurp><Cd>SALA</Cd></CtgyPurp></PmtTpInf>
+      <ReqdExctnDt><Dt>${ausf}</Dt></ReqdExctnDt>
+      <Dbtr><Nm>${FIRMA.name}</Nm><PstlAdr><StrtNm>${FIRMA.strasse}</StrtNm><BldgNb>${FIRMA.nr}</BldgNb><PstCd>${FIRMA.plz}</PstCd><TwnNm>${FIRMA.ort}</TwnNm><Ctry>CH</Ctry></PstlAdr></Dbtr>
+      <DbtrAcct><Id><IBAN>${FIRMA.iban}</IBAN></Id></DbtrAcct>
+      <DbtrAgt><FinInstnId><ClrSysMmbId><ClrSysId><Cd>CHBCC</Cd></ClrSysId><MmbId>${FIRMA.iban.slice(4, 9)}</MmbId></ClrSysMmbId></FinInstnId></DbtrAgt>
+${tx}
+    </PmtInf>
+  </CstmrCdtTrfInitn>
+</Document>
+` };
+}
+
+async function ablegen(sb: any, monat: string, key: string, name: string, body: string | Uint8Array, ct: string, notiz: string) {
+  const [y, mo] = monat.split("-").map(Number), bis = `${monat}-${String(new Date(y, mo, 0).getDate()).padStart(2, "0")}`;
+  const bytes = typeof body === "string" ? new TextEncoder().encode(body) : body, path = `vertraulich/lohnlauf/${monat}/${name}`;
+  const up = await sb.storage.from("lp-dokumente").upload(path, bytes, { contentType: ct, upsert: true }); if (up.error) throw up.error;
+  const r = await sb.from("lp_documents").upsert({ library_file_id: `lohnlauf_${monat}_${key}`, file_name: name, category: "Lohnabrechnungen", state: "in_supabase", storage_path: path, doc_date: bis, modified_on: zDate(), size_bytes: bytes.length, notes: notiz, content_text: null, content_at: null }, { onConflict: "library_file_id" });
+  if (r.error) throw r.error;
+}
+
+async function lohnlauf(sb: any, monat: string, mailEntwuerfe = true) {
+  const [y, mo] = monat.split("-").map(Number), bis = `${monat}-${String(new Date(y, mo, 0).getDate()).padStart(2, "0")}`, MN = MON[mo - 1] + "_" + y;
+  const [mitarbeiter, stamps] = await Promise.all([suGet("mitarbeiter?select=*&order=vorname"), suGet(`stamps?datum=gte.${monat}-01&datum=lte.${bis}&select=id,name,datum,in_time,out_time,pause_min&order=datum`)]);
+  const { data: bank } = await sb.from("lp_ma_bank").select("ma_id,iban,email");
+  const B = Object.fromEntries((bank || []).map((b: any) => [b.ma_id, b]));
+  // IBAN/E-Mail: Wert aus der Wochenzentrale hat Vorrang, sonst aus der Stempeluhr (Mitarbeiter-Stammdaten)
+  const ibanV = (x: any) => String(B[x.ma.id]?.iban || x.ma.iban || "").replace(/\s/g, "").toUpperCase(), mailV = (x: any) => String(B[x.ma.id]?.email || x.ma.email || "").trim();
+  const L = (mitarbeiter as any[]).map((ma) => ({ ma, l: calcLohn(ma, stamps as any[], monat), name: ((ma.vorname || "") + " " + (ma.nachname || "")).trim() })).filter((x) => x.l.h > 0);
+  const out: any = { monat, personen: L.length, brutto: r2(L.reduce((a, x) => a + x.l.brutto, 0)), netto: r2(L.reduce((a, x) => a + x.l.netto, 0)), qst: r2(L.reduce((a, x) => a + x.l.qst, 0)), ohneIban: [], qstHinweis: [], entwuerfe: [], ohneMail: [] };
+
+  // 1) Lohnliste
+  const liste = [["Mitarbeiter/in", "AHV-Nr.", "Ausweis", "Stunden", "Ansatz", "Arbeitslohn", "Ferien", "Feiertage", "13. ML", "Bruttolohn", "AHV/IV/EO", "ALV", "KTG", "Quellensteuer %", "Quellensteuer", "L-GAV", "Total Abzüge", "Nettolohn", "IBAN"]];
+  for (const x of L) liste.push([x.name, x.ma.ahv_nr || "", x.ma.auslaenderausweis || "", f2(x.l.h), f2(x.l.satz), f2(x.l.arb), f2(x.l.fer), f2(x.l.fei), f2(x.l.dm), f2(x.l.brutto), f2(x.l.ahv), f2(x.l.alv), f2(x.l.ktg), x.l.isB ? f2(x.l.qs) : "", x.l.isB ? f2(x.l.qst) : "", x.l.lgav ? f2(x.l.lgav) : "", f2(x.l.abz), f2(x.l.netto), ibanV(x) || "fehlt"]);
+  const T = (k: string) => f2(L.reduce((a, x: any) => a + x.l[k], 0));
+  liste.push(["Total", "", "", T("h"), "", T("arb"), T("fer"), T("fei"), T("dm"), T("brutto"), T("ahv"), T("alv"), T("ktg"), "", T("qst"), T("lgav"), T("abz"), T("netto"), ""]);
+  await ablegen(sb, monat, "liste", `Lohnliste_${MN}.csv`, csv(liste), "text/csv; charset=utf-8", `Lohnliste ${MON[mo - 1]} ${y}: ${L.length} Personen, Brutto CHF ${f2(out.brutto)}, Netto CHF ${f2(out.netto)}.`);
+
+  // 2) Quellensteuer-Liste (Tarif A0N, Kanton Bern)
+  const qL = L.filter((x) => x.l.isB), q = [["Name", "Vorname", "Geburtsdatum", "AHV-Nr.", "Strasse", "PLZ", "Ort", "Nationalität", "Tarif", "Stunden", "Bruttolohn (steuerbar)", "Satzbestimmend (Bruttostundenlohn × 182 h)", "Satz %", "Quellensteuer CHF", "Hinweis"]];
+  for (const x of qL) {
+    const m = x.ma, hin: string[] = [];
+    if (m.zivilstand && !/ledig/i.test(m.zivilstand)) hin.push("Zivilstand " + m.zivilstand);
+    if (+m.kinder_anzahl > 0) hin.push(m.kinder_anzahl + " Kind(er)");
+    if (m.kirchensteuer) hin.push("Kirchensteuer");
+    if (hin.length) out.qstHinweis.push(`${x.name}: ${hin.join(", ")} – Tarif A0N prüfen`);
+    q.push([m.nachname || "", m.vorname || "", m.geburtsdatum || "", m.ahv_nr || "", m.strasse || "", m.plz || "", m.ort || "", m.nationalitaet || "", "A0N", f2(x.l.h), f2(x.l.brutto), f2(x.l.brutto / x.l.h * 182), f2(x.l.qs), f2(x.l.qst), hin.length ? "Tarif prüfen: " + hin.join(", ") : ""]);
+  }
+  q.push(["Total", "", "", "", "", "", "", "", "", "", f2(qL.reduce((a, x) => a + x.l.brutto, 0)), "", "", f2(out.qst), ""]);
+  await ablegen(sb, monat, "qst", `Quellensteuer_BE_${MN}.csv`, csv(q), "text/csv; charset=utf-8", `Quellensteuer Kanton Bern ${MON[mo - 1]} ${y}, Tarif A0N: ${qL.length} Person(en), CHF ${f2(out.qst)}.`);
+
+  // 3) Zahlungsdatei pain.001 (nur Personen mit gültiger IBAN und Netto > 0)
+  const zahl: any[] = [];
+  for (const x of L) {
+    const iban = ibanV(x);
+    if (!(x.l.netto > 0)) continue;
+    if (!ibanOk(iban)) { out.ohneIban.push(x.name); continue; }
+    const a = strasseNr(x.ma.strasse);
+    zahl.push({ id: x.ma.id, name: x.name, iban, betrag: r2(x.l.netto), str: a.str, nr: a.nr, plz: x.ma.plz, ort: x.ma.ort });
+  }
+  if (zahl.length) {
+    const p = pain001(monat, zahl);
+    await ablegen(sb, monat, "pain", `Lohnzahlungen_${MN}.xml`, p.xml, "application/xml", `Zahlungsdatei pain.001 (Lohn, SALA) ${MON[mo - 1]} ${y}: ${zahl.length} Zahlungen, CHF ${f2(p.sum)}, Ausführung ${fdat(p.ausf)}. Zum Hochladen im E-Banking – wird nicht automatisch ausgeführt.` + (out.ohneIban.length ? ` Ohne IBAN: ${out.ohneIban.join(", ")}.` : ""));
+    out.zahlungen = zahl.length; out.zahlungsSumme = p.sum; out.ausfuehrung = p.ausf;
+  }
+
+  // 4) Mail-Entwürfe mit der Lohnabrechnung (nur Entwurf, nichts wird gesendet)
+  if (mailEntwuerfe) {
+    const u = Deno.env.get("HOSTPOINT_USER"), pw = Deno.env.get("HOSTPOINT_PASS");
+    const ids = L.map((x) => "lohn_" + monat + "_" + x.ma.id), { data: docs } = await sb.from("lp_documents").select("library_file_id,storage_path,file_name").in("library_file_id", ids);
+    const D = Object.fromEntries((docs || []).map((d: any) => [d.library_file_id, d]));
+    const keys = L.map((x) => "lohnmail-" + monat + "-" + x.ma.id), { data: schon } = await sb.from("lp_push_sent").select("key").in("key", keys);
+    const S = new Set((schon || []).map((x: any) => x.key));
+    const todo: any[] = [];
+    for (const x of L) {
+      const mail = mailV(x), doc = D["lohn_" + monat + "_" + x.ma.id];
+      if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(mail)) { out.ohneMail.push(x.name); continue; }
+      if (!doc || S.has("lohnmail-" + monat + "-" + x.ma.id)) continue;
+      todo.push({ x, mail, doc });
+    }
+    if (todo.length && u && pw) {
+      const c = new ImapFlow({ host: "imap.mail.hostpoint.ch", port: 993, secure: true, auth: { user: u, pass: pw }, logger: false });
+      await c.connect();
+      try {
+        for (const t of todo) {
+          const { data: f, error } = await sb.storage.from("lp-dokumente").download(t.doc.storage_path); if (error) throw error;
+          const att = new Uint8Array(await f.arrayBuffer()), vn = t.x.ma.vorname || "";
+          const raw: Uint8Array = await new Promise((ok, no) => new (MailComposer as any)({
+            from: `Le Portier 35 <${u}>`, to: t.mail, subject: `Lohnabrechnung ${MON[mo - 1]} ${y}`,
+            text: `Hallo ${vn}\n\nIm Anhang findest du deine Lohnabrechnung für ${MON[mo - 1]} ${y}.\nGearbeitete Stunden: ${f2(t.x.l.h)} h, Nettolohn: CHF ${f2(t.x.l.netto)}.\n\nBei Fragen melde dich einfach.\n\nFreundliche Grüsse\nLe Portier 35\nPrimeVibes GmbH, Aarbergergasse 35, 3011 Bern`,
+            attachments: [{ filename: t.doc.file_name, content: att, contentType: "application/pdf" }],
+          }).compile().build((e: any, b: Uint8Array) => e ? no(e) : ok(b)));
+          await c.append("Drafts", raw, ["\\Draft"]);
+          await sb.from("lp_push_sent").insert({ key: "lohnmail-" + monat + "-" + t.x.ma.id });
+          out.entwuerfe.push(t.x.name);
+        }
+      } finally { await c.logout().catch(() => {}); }
+    }
+  }
+  return out;
+}
 
 async function pdf(ma: any, l: any, monat: string) {
   const [y, mo] = monat.split("-").map(Number), name = ((ma.vorname || "") + " " + (ma.nachname || "")).trim();
@@ -72,7 +262,7 @@ async function pdf(ma: any, l: any, monat: string) {
 
 async function lauf(sb: any, monat: string, ersetzen: boolean, ohne: number[] = []) {
   const [y, mo] = monat.split("-").map(Number), bis = `${monat}-${String(new Date(y, mo, 0).getDate()).padStart(2, "0")}`;
-  const get = async (p: string) => { const r = await fetch(`${SU}/rest/v1/${p}`, { method: "GET", headers: suHeaders() }); if (!r.ok) throw new Error(`Stempeluhr antwortet mit ${r.status}`); return r.json(); };
+  const get = suGet;
   const [mitarbeiter, stamps] = await Promise.all([
     get("mitarbeiter?select=id,vorname,nachname,strasse,plz,ort,geburtsdatum,auslaenderausweis,ahv_nr&order=vorname"),
     get(`stamps?datum=gte.${monat}-01&datum=lte.${bis}&select=id,name,datum,in_time,out_time,pause_min&order=datum`),
@@ -133,16 +323,28 @@ Deno.serve(async (req) => {
     if (body.neu && /^\d{4}-\d{2}$/.test(String(body.monat || ""))) { // Monat neu rechnen und Abrechnungen ersetzen (ohne = Mitarbeiter-IDs, die bleiben)
       try { return json(await lauf(sb, body.monat, true, (body.ohne || []).map(Number))); } catch (e) { return json({ error: String((e as Error)?.message ?? e) }, 500); }
     }
+    if (body.lohnlauf && /^\d{4}-\d{2}$/.test(String(body.monat || ""))) { // Lohnlauf eines Monats (Mail-Entwürfe nur mit mails: true)
+      try { return json(await lohnlauf(sb, body.monat, body.mails === true)); } catch (e) { return json({ error: String((e as Error)?.message ?? e) }, 500); }
+    }
+    // Täglich: Personal pro Event aus der Stempeluhr
+    let personal: any[] = [], personalFehler = "";
+    try { personal = await personalAuto(sb); } catch (e) { personalFehler = String((e as Error)?.message ?? e); }
+    if (personal.length) {
+      try { await push(sb, { title: "Personal automatisch eingetragen", body: personal.map((x) => `${fdat(x.datum)} ${x.event}: ${x.stunden.toFixed(2)} h, CHF ${x.lohn.toFixed(2)}`).join(" · "), url: "./#events", tag: "personal-" + zDate() }); } catch (_) { /* Push optional */ }
+    }
     const p = Object.fromEntries(new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/Zurich", year: "numeric", month: "2-digit", day: "2-digit" }).formatToParts(new Date()).map((x) => [x.type, x.value]));
-    if (+p.day > 5) return json({ ruhe: "nur am 1.–5. des Monats" });
+    if (+p.day > 5) return json({ personal, personalFehler, ruhe: "Lohnlauf nur am 1.–5. des Monats" });
     const d = new Date(Date.UTC(+p.year, +p.month - 2, 1)), monat = d.toISOString().slice(0, 7);
     const { data: schon } = await sb.from("lp_push_sent").select("key").eq("key", "lohn-" + monat).maybeSingle();
-    if (schon) return json({ erledigt: monat });
+    if (schon) return json({ personal, personalFehler, erledigt: monat });
     const r = await lauf(sb, monat, false);
     await sb.from("lp_push_sent").insert({ key: "lohn-" + monat });
     const [y, mo] = monat.split("-").map(Number);
-    const hinweis = [...r.offen, ...r.fremd.map((n: string) => `Stempelname «${n}» ohne Stammdaten`)];
-    r.push = await push(sb, { title: `Lohnabrechnungen ${MON[mo - 1]} ${y}`, body: `${r.erstellt.length} erstellt · Brutto CHF ${f2(r.brutto)} · Netto CHF ${f2(r.netto)}` + (hinweis.length ? ` · Prüfen: ${hinweis.join("; ")}` : ""), url: "./#personal", tag: "lohn-" + monat });
+    let ll: any = null, llFehler = "";
+    try { ll = await lohnlauf(sb, monat, true); } catch (e) { llFehler = String((e as Error)?.message ?? e); }
+    const hinweis = [...r.offen, ...r.fremd.map((n: string) => `Stempelname «${n}» ohne Stammdaten`), ...(ll?.qstHinweis || []), ...(ll?.ohneIban?.length ? ["ohne IBAN: " + ll.ohneIban.join(", ")] : []), ...(llFehler ? ["Lohnlauf: " + llFehler] : [])];
+    r.lohnlauf = ll; r.personal = personal;
+    r.push = await push(sb, { title: `Lohnlauf ${MON[mo - 1]} ${y} bereit`, body: `${r.erstellt.length} Abrechnungen · Brutto CHF ${f2(r.brutto)} · Netto CHF ${f2(r.netto)}` + (ll ? ` · Lohnliste, Quellensteuer CHF ${f2(ll.qst)}, Zahlungsdatei (${ll.zahlungen || 0} Zahlungen zum Hochladen), ${ll.entwuerfe.length} Mail-Entwürfe` : "") + (hinweis.length ? ` · Prüfen: ${hinweis.join("; ")}` : ""), url: "./#personal", tag: "lohn-" + monat });
     return json(r);
   }
   // Manuell: nur Admin
@@ -151,6 +353,8 @@ Deno.serve(async (req) => {
   if (!user) return json({ error: "Nicht angemeldet" }, 401);
   const { data: me } = await sb.from("lp_members").select("role").eq("user_id", user.id).maybeSingle();
   if (me?.role !== "admin") return json({ error: "Nur Administratoren" }, 403);
+  if (body.personal) { try { return json({ personal: await personalAuto(sb) }); } catch (e) { return json({ error: String((e as Error)?.message ?? e) }, 500); } }
   if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(String(body.monat || ""))) return json({ error: "monat (JJJJ-MM) fehlt" }, 400);
+  if (body.lohnlauf) { try { return json(await lohnlauf(sb, body.monat, body.mails !== false)); } catch (e) { return json({ error: String((e as Error)?.message ?? e) }, 500); } }
   try { return json(await lauf(sb, body.monat, !!body.ersetzen)); } catch (e) { return json({ error: String((e as Error)?.message ?? e) }, 500); }
 });

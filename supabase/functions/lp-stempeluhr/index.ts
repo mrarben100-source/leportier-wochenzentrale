@@ -40,7 +40,7 @@ Deno.serve(async (req) => {
       return r.json();
     };
     const [mitarbeiter, stamps] = await Promise.all([
-      get("mitarbeiter?select=id,vorname,nachname,strasse,plz,ort,geburtsdatum,auslaenderausweis,ahv_nr,quellensteuer_satz&order=vorname"),
+      get("mitarbeiter?select=id,vorname,nachname,strasse,plz,ort,geburtsdatum,auslaenderausweis,ahv_nr,quellensteuer_satz,iban,email&order=vorname"),
       get(`stamps?datum=gte.${from}&datum=lte.${to}&select=id,name,datum,in_time,out_time,pause_min&order=datum`),
     ]);
     return json({ monat, mitarbeiter, stamps, admin_key: !!Deno.env.get("STEMPELUHR_KEY") });

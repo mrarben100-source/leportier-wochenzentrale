@@ -16,6 +16,9 @@
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 <style>
 #main{padding-bottom:84px}
+#aifab{position:fixed;right:16px;bottom:calc(72px + env(safe-area-inset-bottom));z-index:900;height:46px;padding:0 16px 0 12px;border-radius:23px;border:0;background:#1c1b19;color:#fff;font-size:15px;font-weight:600;box-shadow:0 4px 14px rgba(0,0,0,.3);cursor:pointer;display:flex;align-items:center;gap:6px}
+#aifab .n,nav a .n{background:#d33;color:#fff;border-radius:10px;padding:0 6px;font-size:12px;line-height:18px;min-width:18px;text-align:center}
+nav a .n{margin-left:6px}
 #helpfab{position:fixed;right:16px;bottom:calc(16px + env(safe-area-inset-bottom));z-index:900;width:46px;height:46px;border-radius:50%;border:0;background:var(--acc);color:#fff;font-size:22px;font-weight:700;box-shadow:0 4px 14px rgba(0,0,0,.25);cursor:pointer}
 #tour{position:fixed;inset:0;z-index:1000}
 #tour .spot{position:fixed;border-radius:12px;box-shadow:0 0 0 9999px rgba(20,18,15,.62);transition:all .3s ease;pointer-events:none;outline:3px solid var(--acc)}
@@ -113,6 +116,7 @@ table.cards td.act select{flex:1 1 100%;max-width:100%!important}
 <div id="root"></div>
 <dialog id="dlg"></dialog>
 <div id="toast"></div>
+<button id="aifab" onclick="location.hash='#assistent'" title="KI-Assistent fragen" aria-label="KI-Assistent" style="display:none">✨ Fragen</button>
 <button id="helpfab" onclick="helpOpen()" title="Erklärung" aria-label="Erklärung" style="display:none">?</button>
 <script>
 const sb = supabase.createClient('https://pvrvhkyvnlafipbmidon.supabase.co','sb_publishable_dE2ZMkj9nEFy7lJ4miiTVw_5wvggHC_');
@@ -196,7 +200,7 @@ async function load(){
 async function refresh(){await load();route()}
 
 /* ---------- Rahmen ---------- */
-const NAV=[['uebersicht','Übersicht'],['aufgaben','Aufgaben'],['rechnungen','Rechnungen'],['finanzen','Finanzen'],['events','Events'],['lieferanten','Lieferanten'],['bestellungen','Bestellungen'],['personal','Personal'],['assistent','Assistent'],['dokumente','Dokumente'],['kalender','Kalender'],['email','E-Mail'],['bexio','Bexio'],['protokoll','Protokoll']];
+const NAV=[['uebersicht','Übersicht'],['assistent','✨ Assistent'],['aufgaben','Aufgaben'],['rechnungen','Rechnungen'],['finanzen','Finanzen'],['events','Events'],['lieferanten','Lieferanten'],['bestellungen','Bestellungen'],['personal','Personal'],['dokumente','Dokumente'],['kalender','Kalender'],['email','E-Mail'],['bexio','Bexio'],['protokoll','Protokoll']];
 function shell(){
   const hf=document.getElementById('helpfab');if(hf)hf.style.display='';
   root.innerHTML=`<div id="app"><nav><div class="brand"><img src="icon-180.png" alt=""><div>Le Portier N°35<span>Wochenzentrale</span></div></div>${NAV.filter(([k])=>(!bestOnly()||k==='bestellungen')&&(k!=='assistent'||admin())).map(([k,l])=>`<a href="#${k}" data-k="${k}">${l}</a>`).join('')}
@@ -205,11 +209,15 @@ function shell(){
 window.onhashchange=()=>S.role&&route();
 function route(){
   const k=bestOnly()?'bestellungen':(location.hash.slice(1)||'uebersicht');document.querySelectorAll('nav a').forEach(a=>a.classList.toggle('on',a.dataset.k===k));
+  const af=$('#aifab');if(af)af.style.display=admin()&&k!=='assistent'?'':'none';aiBadge();
   ({uebersicht:vHome,aufgaben:()=>vList('aufgaben'),rechnungen:vBills,finanzen:vFin,events:()=>vList('events'),lieferanten:()=>vList('lieferanten'),bestellungen:vOrders,personal:()=>vList('personal'),dokumente:vDocs,assistent:vAssist,aufraeumen:vAufr,kalender:vCal,email:vMail,bexio:vBexio,protokoll:vLog}[k]||vHome)();
 }
 const M=h=>{const m=$('#main');m.innerHTML=h;try{cards(m)}catch(e){}return h};
 /* ---------- KI-Assistent: Fragen stellen, Dateien prüfen lassen. Änderungen nur als Vorschlag, die ein Admin übernimmt (lp-assistent) ---------- */
-const AI={chat:null,list:[],vor:[],poll:null};
+const AI={chat:null,list:[],vor:[],poll:null,badgeAt:0};
+/* Zähler offener Vorschläge: im Menü und am schwebenden Knopf (höchstens alle 30 s abfragen) */
+async function aiBadge(force){if(!admin())return;if(!force&&Date.now()-AI.badgeAt<30000)return aiBadgeShow();AI.badgeAt=Date.now();const {count}=await sb.from('lp_ai_vorschlag').select('id',{count:'exact',head:true}).eq('status','offen');AI.offen=count||0;aiBadgeShow()}
+function aiBadgeShow(){const n=AI.offen||0,b=n?`<span class="n">${n}</span>`:'';const a=document.querySelector('nav a[data-k="assistent"]');if(a)a.innerHTML='✨ Assistent'+b;const f=$('#aifab');if(f)f.innerHTML='✨ Fragen'+b}
 async function aiInvoke(body){const {data,error}=await sb.functions.invoke('lp-assistent',{body});let d=data;if(error){try{d=await error.context.json()}catch(_){d={error:error.message}}}return d||{}}
 const aiIn=t=>esc(t).replace(/\*\*(.+?)\*\*/g,'<b>$1</b>').replace(/`([^`]+)`/g,'<code>$1</code>');
 /* Kleines Markdown: fett, Code, Tabellen (| a | b |), Listen bleiben als Zeilen */
@@ -247,11 +255,11 @@ function aiDesc(v){const d=v.daten||{};
   if(v.art==='mail_entwurf')return `Mail-Entwurf an <b>${esc(d.an)}</b>: «${esc(d.betreff)}»${d.anhang_library_file_id?' · Anhang: '+esc(aiDocName(d.anhang_library_file_id)):''}<pre>${esc(d.text)}</pre><span class="mut sm">Wird nur im Ordner Entwürfe abgelegt, nicht gesendet.</span>`;
   return esc(JSON.stringify(d))}
 const aiVorCard=v=>`<div class="aiv"><div><b>💡 ${esc(v.titel)}</b> ${v.status!=='offen'?`<span class="mut sm">(${esc({uebernommen:'übernommen',verworfen:'verworfen',fehler:'Fehler',in_arbeit:'wird ausgeführt'}[v.status]||v.status)}${v.ergebnis&&v.status==='fehler'?': '+esc(v.ergebnis):''})</span>`:''}</div><div class="sm" style="margin:4px 0">${aiDesc(v)}</div>${v.begruendung?`<div class="mut sm">${aiMd(v.begruendung)}</div>`:''}${v.status==='offen'?`<div style="margin-top:6px;display:flex;gap:6px"><button class="btn xs" onclick="aiDo('${v.id}',1)">Übernehmen</button><button class="btn xs sec" onclick="aiDo('${v.id}',0)">Verwerfen</button></div>`:v.status==='fehler'?`<div style="margin-top:6px"><button class="btn xs sec" onclick="aiDo('${v.id}',0)">Entfernen</button></div>`:''}</div>`;
-function aiVorRender(){const el=$('#aivor');if(!el)return;const L=AI.vor.filter(v=>v.status==='offen'||v.status==='fehler');
+function aiVorRender(){AI.offen=AI.vor.filter(v=>v.status==='offen').length;aiBadgeShow();const el=$('#aivor');if(!el)return;const L=AI.vor.filter(v=>v.status==='offen'||v.status==='fehler');
   el.innerHTML=L.length?`<div class="card" style="margin-bottom:12px"><h2>Offene Vorschläge (${L.length})</h2>${L.map(aiVorCard).join('')}</div>`:''}
 async function aiDo(id,take){
   const v=AI.vor.find(x=>x.id===id);if(take&&!confirm('Vorschlag übernehmen?\n\n'+(v?.titel||'')+'\n\nEs wird nichts bezahlt und nichts gesendet.'))return;
-  toast(take?'Wird übernommen …':'Wird verworfen …');const d=await aiInvoke(take?{anwenden:id}:{verwerfen:id});
+  toast(take?'Wird übernommen …':'Wird verworfen …');const d=await aiInvoke(take?{anwenden:id}:{verwerfen:id});AI.badgeAt=0;
   if(d.error)toast('Fehler: '+d.error,1);else toast(take?(d.ergebnis||'Übernommen'):'Verworfen');
   await load();vAssist()}
 async function aiOpen(id){

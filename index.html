@@ -211,7 +211,13 @@ const M=h=>{const m=$('#main');m.innerHTML=h;try{cards(m)}catch(e){}return h};
 /* ---------- KI-Assistent: Fragen stellen, Dateien prüfen lassen. Änderungen nur als Vorschlag, die ein Admin übernimmt (lp-assistent) ---------- */
 const AI={chat:null,list:[],vor:[],poll:null};
 async function aiInvoke(body){const {data,error}=await sb.functions.invoke('lp-assistent',{body});let d=data;if(error){try{d=await error.context.json()}catch(_){d={error:error.message}}}return d||{}}
-const aiMd=t=>esc(t).replace(/\*\*(.+?)\*\*/g,'<b>$1</b>').replace(/`([^`]+)`/g,'<code>$1</code>').replace(/\n/g,'<br>');
+const aiIn=t=>esc(t).replace(/\*\*(.+?)\*\*/g,'<b>$1</b>').replace(/`([^`]+)`/g,'<code>$1</code>');
+/* Kleines Markdown: fett, Code, Tabellen (| a | b |), Listen bleiben als Zeilen */
+const aiMd=t=>{const L=String(t??'').split('\n'),o=[];for(let i=0;i<L.length;i++){
+  if(/^\s*\|.*\|\s*$/.test(L[i])){const T=[];while(i<L.length&&/^\s*\|.*\|\s*$/.test(L[i]))T.push(L[i++]);i--;
+    const R=T.filter(r=>!/^\s*\|[\s:|-]+\|\s*$/.test(r)).map(r=>r.trim().slice(1,-1).split('|').map(c=>c.trim()));
+    o.push('<div class="tw"><table>'+R.map((r,j)=>'<tr>'+r.map(c=>j?'<td>'+aiIn(c)+'</td>':'<th>'+aiIn(c)+'</th>').join('')+'</tr>').join('')+'</table></div>');continue}
+  o.push(aiIn(L[i])+'<br>')}return o.join('').replace(/(<br>)+$/,'')};
 const aiDocName=id=>(S.docs||[]).find(d=>d.library_file_id===id)?.file_name||id;
 const aiRecName=id=>(S.records||[]).find(r=>r.id===id)?.title||id;
 async function vAssist(){

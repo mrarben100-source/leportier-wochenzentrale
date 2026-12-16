@@ -196,18 +196,95 @@ async function load(){
 async function refresh(){await load();route()}
 
 /* ---------- Rahmen ---------- */
-const NAV=[['uebersicht','Übersicht'],['aufgaben','Aufgaben'],['rechnungen','Rechnungen'],['finanzen','Finanzen'],['events','Events'],['lieferanten','Lieferanten'],['bestellungen','Bestellungen'],['personal','Personal'],['dokumente','Dokumente'],['kalender','Kalender'],['email','E-Mail'],['bexio','Bexio'],['protokoll','Protokoll']];
+const NAV=[['uebersicht','Übersicht'],['aufgaben','Aufgaben'],['rechnungen','Rechnungen'],['finanzen','Finanzen'],['events','Events'],['lieferanten','Lieferanten'],['bestellungen','Bestellungen'],['personal','Personal'],['assistent','Assistent'],['dokumente','Dokumente'],['kalender','Kalender'],['email','E-Mail'],['bexio','Bexio'],['protokoll','Protokoll']];
 function shell(){
   const hf=document.getElementById('helpfab');if(hf)hf.style.display='';
-  root.innerHTML=`<div id="app"><nav><div class="brand"><img src="icon-180.png" alt=""><div>Le Portier N°35<span>Wochenzentrale</span></div></div>${NAV.filter(([k])=>!bestOnly()||k==='bestellungen').map(([k,l])=>`<a href="#${k}" data-k="${k}">${l}</a>`).join('')}
+  root.innerHTML=`<div id="app"><nav><div class="brand"><img src="icon-180.png" alt=""><div>Le Portier N°35<span>Wochenzentrale</span></div></div>${NAV.filter(([k])=>(!bestOnly()||k==='bestellungen')&&(k!=='assistent'||admin())).map(([k,l])=>`<a href="#${k}" data-k="${k}">${l}</a>`).join('')}
   <div class="who">${esc(S.name)} · ${esc({admin:'Admin',editor:'Bearbeiter',viewer:'Nur lesen',partner:'Partner (nur ansehen)',bestellung:'Bestellungen'}[S.role])}<br><button onclick="appUpdate()" title="Neueste Version laden">↻ Aktualisieren</button> <button onclick="logout()">Abmelden</button></div></nav><main id="main"></main></div>`;
 }
 window.onhashchange=()=>S.role&&route();
 function route(){
   const k=bestOnly()?'bestellungen':(location.hash.slice(1)||'uebersicht');document.querySelectorAll('nav a').forEach(a=>a.classList.toggle('on',a.dataset.k===k));
-  ({uebersicht:vHome,aufgaben:()=>vList('aufgaben'),rechnungen:vBills,finanzen:vFin,events:()=>vList('events'),lieferanten:()=>vList('lieferanten'),bestellungen:vOrders,personal:()=>vList('personal'),dokumente:vDocs,aufraeumen:vAufr,kalender:vCal,email:vMail,bexio:vBexio,protokoll:vLog}[k]||vHome)();
+  ({uebersicht:vHome,aufgaben:()=>vList('aufgaben'),rechnungen:vBills,finanzen:vFin,events:()=>vList('events'),lieferanten:()=>vList('lieferanten'),bestellungen:vOrders,personal:()=>vList('personal'),dokumente:vDocs,assistent:vAssist,aufraeumen:vAufr,kalender:vCal,email:vMail,bexio:vBexio,protokoll:vLog}[k]||vHome)();
 }
 const M=h=>{const m=$('#main');m.innerHTML=h;try{cards(m)}catch(e){}return h};
+/* ---------- KI-Assistent: Fragen stellen, Dateien prüfen lassen. Änderungen nur als Vorschlag, die ein Admin übernimmt (lp-assistent) ---------- */
+const AI={chat:null,list:[],vor:[],poll:null};
+async function aiInvoke(body){const {data,error}=await sb.functions.invoke('lp-assistent',{body});let d=data;if(error){try{d=await error.context.json()}catch(_){d={error:error.message}}}return d||{}}
+const aiMd=t=>esc(t).replace(/\*\*(.+?)\*\*/g,'<b>$1</b>').replace(/`([^`]+)`/g,'<code>$1</code>').replace(/\n/g,'<br>');
+const aiDocName=id=>(S.docs||[]).find(d=>d.library_file_id===id)?.file_name||id;
+const aiRecName=id=>(S.records||[]).find(r=>r.id===id)?.title||id;
+async function vAssist(){
+  if(!admin())return M('<div class="card">Nur für Administratoren.</div>');
+  const [{data:L},{data:V}]=await Promise.all([sb.from('lp_ai_chat').select('id,titel,status,auto,updated_at').order('updated_at',{ascending:false}).limit(30),sb.from('lp_ai_vorschlag').select('*').in('status',['offen','fehler']).order('created_at')]);
+  AI.list=L||[];AI.vor=V||[];
+  M(`<style>.aiw{display:grid;grid-template-columns:230px 1fr;gap:12px}@media(max-width:760px){.aiw{grid-template-columns:1fr}}.aib{padding:8px 10px;border-radius:10px;margin:6px 0;max-width:92%;line-height:1.45}.aib.u{background:#eef3ff;margin-left:auto}.aib.a{background:#f6f6f4}.aitool{font-size:12px;color:#777;margin:2px 0 2px 4px}.aic{padding:6px 8px;border-radius:8px;cursor:pointer;font-size:13px}.aic.on{background:#eef3ff}.aiv{border:1px solid var(--line);border-radius:10px;padding:10px;margin:8px 0}.aiv pre{white-space:pre-wrap;font-size:12px;background:#f6f6f4;padding:6px;border-radius:6px;max-height:200px;overflow:auto}</style>
+  <h1>Assistent</h1><p class="mut sm">Stell eine Frage oder lade eine Datei hoch (Abrechnung, Kontoauszug, Rechnung, Foto). Der Assistent liest die Datenbank und die Dateien und macht <b>Vorschläge</b>. Geändert wird erst, wenn du «Übernehmen» drückst. Er zahlt nichts, bucht nichts in Bexio und sendet keine Mails, er legt nur Entwürfe an. Jeden Morgen prüft er automatisch neue Dokumente und Bankbuchungen.</p>
+  <div id="aivor"></div>
+  <div class="aiw">
+   <div class="card"><button class="btn xs" onclick="aiOpen(null)">+ Neues Gespräch</button><div id="ailist" style="margin-top:8px"></div></div>
+   <div class="card"><div id="aichat" style="max-height:62vh;overflow:auto"></div>
+    <div style="margin-top:10px"><textarea id="aitext" rows="3" style="width:100%" placeholder="z. B. «Prüf den Kontoauszug und trag den Saldo ein» oder «Was ist bei Stardrinks offen?»"></textarea>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:6px"><input type="file" id="aifile" multiple accept=".pdf,.jpg,.jpeg,.png,.xlsx,.xls,.csv"><select id="aicat" title="Ablage im Archiv">${Object.keys(DOCCAT).map(k=>`<option${k==='Buchhaltung'?' selected':''}>${esc(k)}</option>`).join('')}</select><button class="btn" id="aisend" onclick="aiSend()">Senden</button></div></div></div>
+  </div>`);
+  aiVorRender();aiListRender();
+  await aiOpen(AI.chat&&AI.list.some(c=>c.id===AI.chat)?AI.chat:(AI.list[0]?.id||null));
+}
+function aiListRender(){const el=$('#ailist');if(!el)return;
+  el.innerHTML=AI.list.length?AI.list.map(c=>`<div class="aic${c.id===AI.chat?' on':''}" onclick="aiOpen('${c.id}')">${c.status==='laeuft'?'⏳ ':c.status==='fehler'?'⚠️ ':c.auto?'🤖 ':''}${esc(c.titel||'Gespräch')}<div class="mut" style="font-size:11px">${fd(c.updated_at.slice(0,10))} ${c.updated_at.slice(11,16)}</div></div>`).join(''):'<div class="mut sm">Noch keine Gespräche</div>'}
+function aiDesc(v){const d=v.daten||{};
+  if(v.art==='eintrag_aendern'){const r=(S.records||[]).find(x=>x.id===d.id)||{},f=d.felder||{};
+    return `<b>${esc(r.title||d.id)}</b><ul style="margin:4px 0 0 18px">${Object.entries(f).map(([k,x])=>`<li>${esc(k)}: ${esc(k==='amount_chf'?chf(r[k]):r[k]??'–')} → <b>${esc(k==='amount_chf'?chf(x):x??'–')}</b></li>`).join('')}${d.notiz_anhaengen?`<li>Notiz: ${aiMd(d.notiz_anhaengen)}</li>`:''}${d.details_ergaenzen?`<li>Details: ${esc(Object.keys(d.details_ergaenzen).join(', '))}</li>`:''}</ul>`}
+  if(v.art==='eintrag_neu')return `Neuer Eintrag (${esc(d.category)}): <b>${esc(d.title)}</b>${d.amount_chf!=null?' · '+chf(d.amount_chf):''}${d.due_date?' · fällig '+fd(d.due_date):''}${d.notes?`<pre>${esc(d.notes)}</pre>`:''}`;
+  if(v.art==='bank_verknuepfen')return `Bankbuchung mit <b>${esc(aiRecName(d.record_id))}</b> verknüpfen`;
+  if(v.art==='dokument_verknuepfen')return `Dokument «${esc(aiDocName(d.library_file_id))}» mit <b>${esc(aiRecName(d.record_id))}</b> verknüpfen`;
+  if(v.art==='mail_entwurf')return `Mail-Entwurf an <b>${esc(d.an)}</b>: «${esc(d.betreff)}»${d.anhang_library_file_id?' · Anhang: '+esc(aiDocName(d.anhang_library_file_id)):''}<pre>${esc(d.text)}</pre><span class="mut sm">Wird nur im Ordner Entwürfe abgelegt, nicht gesendet.</span>`;
+  return esc(JSON.stringify(d))}
+const aiVorCard=v=>`<div class="aiv"><div><b>💡 ${esc(v.titel)}</b> ${v.status!=='offen'?`<span class="mut sm">(${esc({uebernommen:'übernommen',verworfen:'verworfen',fehler:'Fehler',in_arbeit:'wird ausgeführt'}[v.status]||v.status)}${v.ergebnis&&v.status==='fehler'?': '+esc(v.ergebnis):''})</span>`:''}</div><div class="sm" style="margin:4px 0">${aiDesc(v)}</div>${v.begruendung?`<div class="mut sm">${aiMd(v.begruendung)}</div>`:''}${v.status==='offen'?`<div style="margin-top:6px;display:flex;gap:6px"><button class="btn xs" onclick="aiDo('${v.id}',1)">Übernehmen</button><button class="btn xs sec" onclick="aiDo('${v.id}',0)">Verwerfen</button></div>`:v.status==='fehler'?`<div style="margin-top:6px"><button class="btn xs sec" onclick="aiDo('${v.id}',0)">Entfernen</button></div>`:''}</div>`;
+function aiVorRender(){const el=$('#aivor');if(!el)return;const L=AI.vor.filter(v=>v.status==='offen'||v.status==='fehler');
+  el.innerHTML=L.length?`<div class="card" style="margin-bottom:12px"><h2>Offene Vorschläge (${L.length})</h2>${L.map(aiVorCard).join('')}</div>`:''}
+async function aiDo(id,take){
+  const v=AI.vor.find(x=>x.id===id);if(take&&!confirm('Vorschlag übernehmen?\n\n'+(v?.titel||'')+'\n\nEs wird nichts bezahlt und nichts gesendet.'))return;
+  toast(take?'Wird übernommen …':'Wird verworfen …');const d=await aiInvoke(take?{anwenden:id}:{verwerfen:id});
+  if(d.error)toast('Fehler: '+d.error,1);else toast(take?(d.ergebnis||'Übernommen'):'Verworfen');
+  await load();vAssist()}
+async function aiOpen(id){
+  AI.chat=id;clearTimeout(AI.poll);aiListRender();const el=$('#aichat');if(!el)return;
+  if(!id){el.innerHTML='<div class="mut sm" style="padding:20px">Neues Gespräch: Frage eingeben oder Datei wählen und «Senden».</div>';return}
+  const [{data:c},{data:V}]=await Promise.all([sb.from('lp_ai_chat').select('*').eq('id',id).maybeSingle(),sb.from('lp_ai_vorschlag').select('*').eq('chat_id',id).order('created_at')]);
+  if(!c||AI.chat!==id)return;const out=[];
+  for(const m of c.messages||[]){const C=Array.isArray(m.content)?m.content:[{type:'text',text:String(m.content)}];
+    if(m.role==='user'){const files=C.filter(b=>b.type==='lp_datei').map(b=>'📎 '+esc(aiDocName(b.id))),txt=C.filter(b=>b.type==='text').map(b=>b.text.replace(/^\[\d{4}-\d{2}-\d{2}\] /,'')).join('\n');
+      if(files.length||txt)out.push(`<div class="aib u">${files.join('<br>')}${files.length&&txt?'<br>':''}${aiMd(c.auto&&txt.length>400?txt.slice(0,400)+' …':txt)}</div>`);
+      for(const b of C.filter(b=>b.type==='tool_result'&&b.is_error))out.push(`<div class="aitool">⚠️ ${esc(typeof b.content==='string'?b.content.slice(0,200):'Fehler')}</div>`)}
+    else for(const b of C){
+      if(b.type==='text'&&b.text.trim())out.push(`<div class="aib a">${aiMd(b.text)}</div>`);
+      else if(b.type==='tool_use')out.push(`<div class="aitool">${b.name==='abfrage'?'🔎 '+esc(b.input?.zweck||'Abfrage'):b.name==='dokument_oeffnen'?'📄 liest «'+esc(aiDocName(b.input?.library_file_id))+'»':b.name==='vorschlagen'?'💡 Vorschlag: '+esc(b.input?.titel||''):esc(b.name)}</div>`)}}
+  const last=(c.messages||[]).at(-1),offen=last?.role==='assistant'&&(last.content||[]).some(b=>b.type==='tool_use');
+  if(c.status==='laeuft')out.push('<div class="aitool">⏳ Der Assistent arbeitet … (das kann 1–2 Minuten dauern)</div>');
+  else if(c.status==='fehler')out.push(`<div class="aib a" style="background:#fdecea">⚠️ ${esc(c.fehler||'Fehler')} <button class="btn xs sec" onclick="aiWeiter('${id}')">Nochmals versuchen</button></div>`);
+  else if(offen)out.push(`<div class="aitool">Der Assistent hat noch nicht fertig gearbeitet. <button class="btn xs sec" onclick="aiWeiter('${id}')">Weiter</button></div>`);
+  if(V?.length)out.push(`<div style="margin-top:10px"><b class="sm">Vorschläge aus diesem Gespräch</b>${V.map(aiVorCard).join('')}</div>`);
+  if(c.verbrauch?.aus)out.push(`<div class="mut" style="font-size:11px;margin-top:6px">Verbrauch: ${Math.round((c.verbrauch.ein+c.verbrauch.cache_lesen+c.verbrauch.cache_schreiben)/1000)}k Eingabe, ${Math.round(c.verbrauch.aus/1000)}k Ausgabe (Tokens)</div>`);
+  el.innerHTML=out.join('');el.scrollTop=el.scrollHeight;
+  if(c.status==='laeuft')AI.poll=setTimeout(async()=>{if(location.hash!=='#assistent'||AI.chat!==id)return;await aiOpen(id);const {data:VV}=await sb.from('lp_ai_vorschlag').select('*').in('status',['offen','fehler']).order('created_at');AI.vor=VV||[];aiVorRender();if(!$('#ailist .aic.on')?.textContent.startsWith('⏳'))return;const {data:L}=await sb.from('lp_ai_chat').select('id,titel,status,auto,updated_at').order('updated_at',{ascending:false}).limit(30);AI.list=L||[];aiListRender()},3000);
+  else{const i=AI.list.findIndex(x=>x.id===id);if(i>=0&&AI.list[i].status!==c.status){AI.list[i].status=c.status;aiListRender()}}
+}
+async function aiWeiter(id){const d=await aiInvoke({weiter:id});if(d.error)return toast(d.error,1);await aiOpen(id)}
+async function aiSend(){
+  const text=$('#aitext').value.trim(),fs=[...$('#aifile').files],cat=$('#aicat').value;if(!text&&!fs.length)return toast('Bitte Frage eingeben oder Datei wählen',1);
+  const btn=$('#aisend');btn.disabled=true;const ids=[];
+  try{
+    for(const f of fs){toast('Lade «'+f.name+'» hoch …');
+      const ext=(f.name.split('.').pop()||'').toLowerCase(),ct=f.type||({pdf:'application/pdf',jpg:'image/jpeg',jpeg:'image/jpeg',png:'image/png',csv:'text/csv',xlsx:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',xls:'application/vnd.ms-excel'}[ext]||'application/octet-stream');
+      const lid='upload_'+crypto.randomUUID(),p=spath(cat,f.name),u=await sb.storage.from('lp-dokumente').upload(p,f,{contentType:ct});if(u.error)throw u.error;
+      const {error}=await sb.from('lp_documents').insert({library_file_id:lid,file_name:f.name,category:cat,state:'in_supabase',storage_path:p,doc_date:today(),modified_on:today(),size_bytes:f.size,notes:'Hochgeladen im Assistenten'});if(error)throw error;ids.push(lid)}
+    const d=await aiInvoke({text,dateien:ids,chat_id:AI.chat||undefined});if(d.error)throw new Error(d.error);
+    $('#aitext').value='';$('#aifile').value='';AI.chat=d.chat_id;
+    if(fs.length)await load();
+    const {data:L}=await sb.from('lp_ai_chat').select('id,titel,status,auto,updated_at').order('updated_at',{ascending:false}).limit(30);AI.list=L||[];await aiOpen(d.chat_id);
+  }catch(e){fail(e)}finally{btn.disabled=false}
+}
 /* Neueste Version laden, ohne die Home-Bildschirm-App zu löschen: Zwischenspeicher leeren und mit neuer Adresse neu laden */
 /* ---------- Kennenlern-Tour (einmal pro Person und Gerät) + «?»-Hilfe pro Rubrik ---------- */
 const tq=x=>typeof x==='function'?x():x?document.querySelector(x):null;

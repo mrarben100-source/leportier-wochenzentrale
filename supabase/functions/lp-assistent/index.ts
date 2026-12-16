@@ -338,7 +338,13 @@ Deno.serve(async (req) => {
     if (!data?.cron_secret || cron !== data.cron_secret) return json({ error: "Nicht erlaubt" }, 401);
     if (!Deno.env.get("ANTHROPIC_API_KEY")) return json({ ruhe: "ANTHROPIC_API_KEY fehlt" });
     if (body.auto) { try { return json(await tagespruefung(sb)); } catch (e) { return json({ error: err(e) }, 500); } }
-    return json({ error: "auto fehlt" }, 400);
+    if (body.frage) { // Wartung/Test: eine Frage als Gespräch (erscheint in der App wie die Tagesprüfung)
+      const { data: chat, error } = await sb.from("lp_ai_chat").insert({ titel: String(body.titel || body.frage).replace(/\s+/g, " ").slice(0, 80), auto: true, status: "laeuft", messages: [{ role: "user", content: [{ type: "text", text: `[${heute()}] ` + String(body.frage).slice(0, 20000) }] }] }).select("id").single();
+      if (error) return json({ error: error.message }, 500);
+      EdgeRuntime.waitUntil(laufen(sb, chat.id));
+      return json({ chat_id: chat.id });
+    }
+    return json({ error: "auto oder frage fehlt" }, 400);
   }
   const ua = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_ANON_KEY")!, { global: { headers: { Authorization: req.headers.get("Authorization") || "" } } });
   const { data: { user } } = await ua.auth.getUser();

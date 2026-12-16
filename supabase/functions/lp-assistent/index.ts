@@ -59,7 +59,7 @@ BETRIEB
 
 Am Ende jeder Antwort: in 1–3 Sätzen, was du herausgefunden hast und welche Vorschläge auf Bestätigung warten.`;
 
-const TOOLS: Anthropic.Beta.BetaTool[] = [
+const TOOLS: Anthropic.Beta.BetaTool[] = ([
   {
     name: "abfrage",
     description: "Führt eine einzelne SQL-SELECT-Abfrage (PostgreSQL) auf der Wochenzentrale-Datenbank aus und gibt die Zeilen als JSON zurück (max. 300). Nur lesen. Keine Funktionen aus anderen Schemas. Wähle nur die Spalten, die du brauchst; lange Textfelder mit left(x, 500) kürzen.",
@@ -90,7 +90,12 @@ const TOOLS: Anthropic.Beta.BetaTool[] = [
       additionalProperties: false,
     },
   },
-];
+] as any[]).map((t) => ({ ...t, eager_input_streaming: true }));
+const SCHRITT: Record<string, (i: any) => string> = {
+  abfrage: (i) => "🔎 " + (i?.zweck || "Abfrage"),
+  dokument_oeffnen: () => "📄 liest ein Dokument",
+  vorschlagen: (i) => "💡 Vorschlag: " + (i?.titel || ""),
+};
 
 type Msg = { role: "user" | "assistant"; content: any };
 
@@ -270,6 +275,13 @@ async function laufen(sb: SupabaseClient, chatId: string) {
   const { data: chat } = await sb.from("lp_ai_chat").select("messages,verbrauch").eq("id", chatId).single();
   const msgs: Msg[] = chat?.messages || [];
   const verbrauch: Record<string, number> = { ein: 0, aus: 0, cache_lesen: 0, cache_schreiben: 0, ...(chat?.verbrauch || {}) };
+  // Live-Anzeige in der App: laufender Text, aktueller Schritt, Startzeit (App fragt alle 1.5 s ab)
+  const seit = new Date().toISOString();
+  let live: Record<string, unknown> = { seit, schritt: "denkt nach …", text: "" }, liveAt = 0;
+  const zeigen = async (p: Record<string, unknown>, sofort = false) => {
+    live = { ...live, ...p };
+    if (sofort || Date.now() - liveAt > 700) { liveAt = Date.now(); await sb.from("lp_ai_chat").update({ live }).eq("id", chatId); }
+  };
   try {
     for (let runde = 0; runde < MAX_RUNDEN; runde++) {
       const last = msgs[msgs.length - 1];
@@ -278,11 +290,12 @@ async function laufen(sb: SupabaseClient, chatId: string) {
         const calls = (last.content || []).filter((b: any) => b.type === "tool_use");
         if (!calls.length) break;
         const results = [];
-        for (const t of calls) { const r = await werkzeug(sb, chatId, t.name, t.input); results.push({ type: "tool_result", tool_use_id: t.id, content: r.content, ...(r.is_error ? { is_error: true } : {}) }); }
+        for (const t of calls) { await zeigen({ schritt: (SCHRITT[t.name] || (() => t.name))(t.input), text: "" }, true); const ok = t.input && typeof t.input === "object" && !Array.isArray(t.input); const r = ok ? await werkzeug(sb, chatId, t.name, t.input) : { content: "Ungültige Eingabe (kein JSON-Objekt) – bitte nochmals.", is_error: true }; results.push({ type: "tool_result", tool_use_id: t.id, content: r.content, ...(r.is_error ? { is_error: true } : {}) }); }
         msgs.push({ role: "user", content: results });
         await save({ messages: msgs });
       }
-      const res: any = await client.beta.messages.create({
+      await zeigen({ schritt: "denkt nach …", text: "" }, true);
+      const stream: any = client.beta.messages.stream({
         model: MODEL,
         max_tokens: 16000,
         betas: ["server-side-fallback-2026-07-01"],
@@ -293,19 +306,23 @@ async function laufen(sb: SupabaseClient, chatId: string) {
         tools: TOOLS,
         messages: (await ausbauen(sb, msgs)) as any,
       } as any);
+      let txt = "";
+      stream.on("text", (d: string) => { txt += d; zeigen({ schritt: "schreibt …", text: txt }); });
+      stream.on("contentBlock", (b: any) => { if (b?.type === "tool_use") zeigen({ schritt: (SCHRITT[b.name] || (() => b.name))(b.input) }, true); });
+      const res: any = await stream.finalMessage();
       const u = res.usage || {};
       verbrauch.ein += u.input_tokens || 0; verbrauch.aus += u.output_tokens || 0;
       verbrauch.cache_lesen += u.cache_read_input_tokens || 0; verbrauch.cache_schreiben += u.cache_creation_input_tokens || 0;
       msgs.push({ role: "assistant", content: res.content });
       await save({ messages: msgs, verbrauch });
-      if (res.stop_reason === "refusal") { await save({ status: "fehler", fehler: "Die KI hat diese Anfrage abgelehnt." }); return; }
+      if (res.stop_reason === "refusal") { await save({ status: "fehler", fehler: "Die KI hat diese Anfrage abgelehnt.", live: null }); return; }
       if (res.stop_reason === "pause_turn") continue;
       if (res.stop_reason !== "tool_use") break; // end_turn / max_tokens
     }
-    await save({ status: "bereit", fehler: null });
+    await save({ status: "bereit", fehler: null, live: null });
   } catch (e) {
     const msg = e instanceof Anthropic.AuthenticationError ? "API-Schlüssel ungültig" : e instanceof Anthropic.RateLimitError ? "Zu viele Anfragen – bitte in einer Minute nochmals" : e instanceof Anthropic.APIError ? `KI-Fehler ${e.status}: ${e.message}` : err(e);
-    await save({ status: "fehler", fehler: msg, verbrauch });
+    await save({ status: "fehler", fehler: msg, verbrauch, live: null });
   }
 }
 

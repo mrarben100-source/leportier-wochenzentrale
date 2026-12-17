@@ -26,7 +26,9 @@ Deno.serve(async (req) => {
     const { data: { user } } = await sb.auth.getUser();
     if (!user) return json({ error: "Nicht angemeldet" }, 401);
     const { data: m } = await sb.from("lp_members").select("role").eq("user_id", user.id).maybeSingle();
-    if (!["admin", "partner"].includes(m?.role)) return json({ error: "Keine Berechtigung" }, 403); // Partner: nur lesen
+    if (!["admin", "partner", "event"].includes(m?.role)) return json({ error: "Keine Berechtigung" }, 403); // Partner: nur lesen
+    // Rolle «event» (Eventabrechnung): nur Namen und Stempelzeiten für die Personalkosten der Events, keine Personaldaten
+    const knapp = m?.role === "event";
 
     const body = await req.json().catch(() => ({}));
     const monat = String(body.monat || "");
@@ -40,10 +42,10 @@ Deno.serve(async (req) => {
       return r.json();
     };
     const [mitarbeiter, stamps] = await Promise.all([
-      get("mitarbeiter?select=id,vorname,nachname,strasse,plz,ort,geburtsdatum,auslaenderausweis,ahv_nr,quellensteuer_satz,iban,email&order=vorname"),
+      get(knapp ? "mitarbeiter?select=id,vorname,nachname&order=vorname" : "mitarbeiter?select=id,vorname,nachname,strasse,plz,ort,geburtsdatum,auslaenderausweis,ahv_nr,quellensteuer_satz,iban,email&order=vorname"),
       get(`stamps?datum=gte.${from}&datum=lte.${to}&select=id,name,datum,in_time,out_time,pause_min&order=datum`),
     ]);
-    return json({ monat, mitarbeiter, stamps, admin_key: !!Deno.env.get("STEMPELUHR_KEY") });
+    return json({ monat, mitarbeiter, stamps, ...(knapp ? {} : { admin_key: !!Deno.env.get("STEMPELUHR_KEY") }) });
   } catch (e) {
     return json({ error: String((e as any)?.message || e) }, 500);
   }

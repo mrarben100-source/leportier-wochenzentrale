@@ -51,6 +51,8 @@ DATENBANK (Schema public)
 - lp_ma_bank(ma_id, name, iban, adresse, email) – Bankdaten Personal (vertraulich)
 - lp_comments(record_id, body, created_at), lp_changes(record_id, action, before_value, after_value, changed_at) – Protokoll
 - lp_ai_vorschlag(id, art, titel, status [offen|uebernommen|verworfen|fehler], daten, created_at) – deine früheren Vorschläge
+- lp_raten(id, record_id, glaeubiger, faellig, betrag, geschaetzt, suchbegriff, status [offen|bezahlt|erledigt_anders], bezahlt_tx, bezahlt_am, notiz) – Ratenpläne (Stardrinks, Heineken-Darlehen); werden täglich automatisch mit der Bank abgeglichen
+- lp_berichte(art, periode, text, daten) – Wochenberichte (art 'woche')
 
 BETRIEB
 - Events Freitag/Samstag, Abrechnung «Freitag auf Samstag» zählt zum Freitag; Stempelzeiten vor 06:00 gehören zum Vortag.
@@ -330,17 +332,34 @@ async function tagespruefung(sb: SupabaseClient) {
   const seit = new Date(Date.now() - 26 * 3600e3).toISOString();
   const { data: docs } = await sb.from("lp_documents").select("library_file_id,file_name,category,record_id").gte("created_at", seit).not("category", "in", '("Lohnabrechnungen")').limit(25);
   const { data: tx } = await sb.from("lp_bank_tx").select("id").gte("created_at", seit).is("record_id", null).limit(200);
-  if (!docs?.length && !tx?.length) return { ruhe: "nichts Neues" };
+  // offene Rechnungen mit Betrag und unverknüpfte Belastungen der letzten 45 Tage für den Abgleich
+  const { data: offen } = await sb.from("lp_records").select("id,title,amount_chf,due_date,status").eq("category", "zahlung").not("status", "in", '("erledigt","bezahlt","storniert")').not("amount_chf", "is", null).limit(300);
+  const ab = new Date(Date.now() - 45 * 864e5).toISOString().slice(0, 10);
+  const { data: bel } = await sb.from("lp_bank_tx").select("id,booking_date,amount_chf,description").lt("amount_chf", 0).is("record_id", null).neq("review_state", "duplikat").gte("booking_date", ab).limit(400);
+  // schon einmal vorgeschlagene Buchungen (offen, angenommen oder verworfen) nicht erneut vorlegen
+  const { data: alt } = await sb.from("lp_ai_vorschlag").select("daten").eq("art", "bank_verknuepfen").limit(2000);
+  const gehabt = new Set((alt || []).map((v: any) => v.daten?.bank_tx_id).filter(Boolean));
+  const treffer: string[] = [];
+  for (const r of offen || []) {
+    const b = (bel || []).filter((t: any) => !gehabt.has(t.id) && Math.abs(-t.amount_chf - +r.amount_chf) < 0.01);
+    if (b.length) treffer.push(`Eintrag ${r.id} «${r.title}» CHF ${(+r.amount_chf).toFixed(2)}${r.due_date ? " fällig " + r.due_date : ""} ↔ ${b.slice(0, 3).map((t: any) => `Buchung ${t.id} ${t.booking_date} «${String(t.description).slice(0, 80)}»`).join(" / ")}`);
+  }
+  if (!docs?.length && !tx?.length && !treffer.length) return { ruhe: "nichts Neues" };
   const text = `Tagesprüfung ${heute()}. Neu seit gestern:\n` +
     (docs?.length ? `- ${docs.length} Dokument(e): ${docs.map((d) => `${d.library_file_id} «${d.file_name}» (${d.category || "–"}${d.record_id ? ", verknüpft" : ", nicht verknüpft"})`).join("; ")}\n` : "") +
     (tx?.length ? `- ${tx.length} neue Bankbuchung(en) ohne Verknüpfung (lp_bank_tx.created_at >= '${seit}')\n` : "") +
+    (treffer.length ? `- Abgleich offene Rechnungen ↔ Bankbelastungen mit genau gleichem Betrag (${treffer.length}):\n  ${treffer.slice(0, 40).join("\n  ")}\n  Prüfe jeden Treffer (Empfänger/Text passt zum Eintrag?). Wenn ja: Vorschlag bank_verknuepfen UND Vorschlag eintrag_aendern mit status «erledigt» und Notiz «bezahlt am …, laut Bankbuchung». Bei Zweifel keinen Vorschlag. Es wird nie etwas bezahlt.\n` : "") +
     `Prüfe sie: Was ist es, gehört es zu einem bestehenden Eintrag (Lieferant, Event, Zahlung, Vertrag), stimmen Beträge und Fälligkeiten, fehlt etwas (Mahnung, Frist, Saldo)? Lege passende Vorschläge an. Keine Vorschläge für Dinge, die schon stimmen. Antworte am Schluss mit einer kurzen Liste.`;
   const { data: chat, error } = await sb.from("lp_ai_chat").insert({ titel: `Tagesprüfung ${heute().split("-").reverse().join(".")}`, auto: true, status: "laeuft", messages: [{ role: "user", content: [{ type: "text", text }] }] }).select("id").single();
   if (error) throw error;
   EdgeRuntime.waitUntil((async () => {
     await laufen(sb, chat.id);
     const { count } = await sb.from("lp_ai_vorschlag").select("id", { count: "exact", head: true }).eq("chat_id", chat.id).eq("status", "offen");
-    if (count) await sb.from("lp_push_queue").insert({ title: "Assistent: " + count + " Vorschlag/Vorschläge", body: "Die Tagesprüfung hat neue Dokumente/Buchungen angeschaut. Bitte in der Wochenzentrale bestätigen oder verwerfen.", url: "./#assistent" });
+    if (count) {
+      // nur an Admins (ohne user_id ginge die Mitteilung an alle Geräte, auch an Event- und Bestell-Zugänge)
+      const { data: ad } = await sb.from("lp_members").select("user_id").eq("role", "admin");
+      if (ad?.length) await sb.from("lp_push_queue").insert(ad.map((a: any) => ({ user_id: a.user_id, title: "Assistent: " + count + " Vorschlag/Vorschläge", body: "Die Tagesprüfung hat Dokumente, Buchungen und offene Rechnungen abgeglichen. Bitte in der Wochenzentrale bestätigen oder verwerfen.", url: "./#assistent" })));
+    }
   })());
   return { chat_id: chat.id, dokumente: docs?.length || 0, buchungen: tx?.length || 0 };
 }

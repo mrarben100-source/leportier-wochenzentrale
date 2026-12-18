@@ -1127,11 +1127,12 @@ async function importCsv(){
   if(!confirm(out.length+' Buchungen erkannt ('+fd(out.map(o=>o.booking_date).sort()[0])+' bis '+fd(out.map(o=>o.booking_date).sort().pop())+'). Bereits vorhandene werden übersprungen. Importieren?'))return;
   await saveTx(out);
 }
-async function saveTx(out,bal){
+async function saveTx(out,bal,quiet){
   const {data,error}=await sb.from('lp_bank_tx').upsert(out,{onConflict:'dedupe_key',ignoreDuplicates:true}).select('id,booking_date,description,amount_chf,record_id');
-  if(error)return fail(error);
+  if(error){if(quiet)throw error;return fail(error)}
   if(bal&&!(String(bal.source).startsWith('[AG]')?S.balAG:S.bal).some(b=>b.as_of>bal.as_of||(b.as_of===bal.as_of&&+b.amount_chf===bal.amount_chf))){const r=await sb.from('lp_bank_balance').insert(bal);if(r.error)fail(r.error)}
   const hit=await autoMatch(data||[]);
+  if(quiet)return{neu:data?.length||0,alt:out.length-(data?.length||0),hit};
   toast((data?.length||0)+' neu importiert, '+(out.length-(data?.length||0))+' bereits vorhanden'+(hit.length?', '+hit.length+' Forderung(en) als bezahlt erkannt':''));await refresh();
   if(hit.length)alert('Automatisch als bezahlt erkannt (gleicher Betrag und passender Empfänger):\n\n'+hit.join('\n')+'\n\nEs wurde keine Zahlung ausgelöst. Alles andere bleibt «Zu prüfen».');
 }
@@ -1200,12 +1201,14 @@ async function pdfLines(pdf){
   return out;
 }
 
+/* AG-Konto nur am Kopf des Auszugs erkennen (Konto-Nr. bzw. Inhaber); Überträge an PMH im GmbH-Auszug zählen nicht */
+const bankIstAG=L=>L.slice(0,20).some(l=>/^Konto 50\.843\.927|^Inhaber\/in .*PMH/i.test(String(l)));
 async function importPdf(file){
   try{
     if(!window.pdfjsLib){await new Promise((ok,no)=>{const s=document.createElement('script');s.src='https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js';s.onload=ok;s.onerror=()=>no(new Error('PDF-Modul konnte nicht geladen werden'));document.head.appendChild(s)});
       pdfjsLib.GlobalWorkerOptions.workerSrc='https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js'}
     toast('PDF wird gelesen…');
-    const L=await pdfLines(await pdfjsLib.getDocument({data:new Uint8Array(await file.arrayBuffer())}).promise),R=parseValiant(L),ag=L.some(l=>/PMH Prime|50\.843\.927/i.test(typeof l==='string'?l:JSON.stringify(l)));
+    const L=await pdfLines(await pdfjsLib.getDocument({data:new Uint8Array(await file.arrayBuffer())}).promise),R=parseValiant(L),ag=bankIstAG(L);
     if(ag)R.rows.forEach(r=>r.notes=['[AG] Konto 50.843.927.140.0, PMH Prime Management +',r.notes].filter(Boolean).join(' · '));
     if(!S.docs.some(d=>d.file_name===file.name&&+d.size_bytes===file.size&&d.storage_path)){const p=spath('Bankauszüge',file.name),u=await sb.storage.from('lp-dokumente').upload(p,file,{contentType:'application/pdf'});
       if(u.error)fail(u.error);else{const {error}=await sb.from('lp_documents').insert({library_file_id:'upload_'+crypto.randomUUID(),file_name:file.name,category:'Bankauszüge',state:'in_supabase',storage_path:p,doc_date:R.endDate||null,modified_on:today(),size_bytes:file.size});if(error)fail(error)}}
@@ -1221,6 +1224,17 @@ async function importPdf(file){
     $('#pf').onsubmit=async e=>{if(e.submitter?.value!=='s')return;e.preventDefault();dlg.close();await saveTx(R.rows,R.end!=null?{as_of:R.endDate,amount_chf:R.end,source:(ag?'[AG] ':'')+'Valiant-Kontoauszug '+file.name}:null)};
     dlg.showModal();
   }catch(e){fail(e)}
+}
+
+/* Kontoauszug aus dem Postfach automatisch einlesen (Valiant-PDF): nur wenn die Kontrolle (Summen/Schlusssaldo) besteht, sonst bleibt er zum Prüfen im Archiv */
+async function bankAuto(bytes,name){
+  await ensurePdf();const L=await pdfLines(await pdfjsLib.getDocument({data:bytes.slice()}).promise),R=parseValiant(L),ag=bankIstAG(L);
+  if(!R.rows.length)return '«'+name+'»: keine Buchungen erkannt – bitte von Hand unter Finanzen importieren';
+  if(!R.ok)return '«'+name+'»: Kontrolle nicht bestanden (Summen/Schlusssaldo) – NICHT importiert, bitte prüfen';
+  if(ag)R.rows.forEach(r=>r.notes=['[AG] Konto 50.843.927.140.0, PMH Prime Management +',r.notes].filter(Boolean).join(' · '));
+  R.rows.forEach(r=>r.source_file=name);
+  const x=await saveTx(R.rows,R.end!=null?{as_of:R.endDate,amount_chf:R.end,source:(ag?'[AG] ':'')+'Valiant-Kontoauszug '+name+' (automatisch aus Mail)'}:null,true);
+  return 'Kontoauszug '+(ag?'AG ':'GmbH ')+fd(R.startDate)+'–'+fd(R.endDate)+': '+x.neu+' neue Buchungen, Kontostand '+chf(R.end)+(x.hit.length?', '+x.hit.length+' Rechnung(en) als bezahlt erkannt':'');
 }
 
 /* ---------- Dokumente ---------- */
@@ -1409,15 +1423,16 @@ async function mailTake(uid,auto){
   const from=d.from_name||d.from_address,when=d.date?iso(new Date(d.date)):today(),src='E-Mail von '+from+' <'+d.from_address+'> vom '+fd(when)+': '+d.subject;
   for(const f of d.files){
     if(f.skipped){log.push('«'+f.name+'» übersprungen ('+f.skipped+')');continue}
-    const isPdf=f.type==='application/pdf',isCsv=/\.csv$/i.test(f.name),pos=/bfpos/i.test(d.from_address)||/^tagesabschluss/i.test(f.name),cat=pos?'Eventabrechnungen':'Lieferantenrechnungen',key='mail-'+uid+'-'+safe(f.name);
+    const isPdf=f.type==='application/pdf',isCsv=/\.csv$/i.test(f.name),pos=/bfpos/i.test(d.from_address)||/^tagesabschluss/i.test(f.name),bank=isPdf&&(/^pdfkonto|kontoauszug|^auszug/i.test(f.name)||/valiant/i.test(d.from_address+' '+d.subject)),cat=pos?'Eventabrechnungen':bank?'Bankauszüge':'Lieferantenrechnungen',key='mail-'+uid+'-'+safe(f.name);
     if(auto&&!isPdf&&!(isCsv&&pos))continue;
     const bytes=Uint8Array.from(atob(f.b64),c=>c.charCodeAt(0));
     if(isCsv){if(pos){const K=parseBfpos(new TextDecoder().decode(bytes));if(await kasseAdd(K,auto))log.push('Tagesabschluss #'+K.abschluss+' ('+chf(K.brutto)+') dem Event vom '+fd(K.datum)+' zugeordnet')}continue}
     let doc=S.docs.find(x=>x.library_file_id===mailDocId(uid,f.name)||(x.file_name===f.name&&+x.size_bytes===bytes.length&&x.storage_path));
     if(!doc){const p=spath(cat,f.name),u=await sb.storage.from('lp-dokumente').upload(p,new Blob([bytes],{type:f.type}),{contentType:f.type});if(u.error){log.push('«'+f.name+'»: Upload fehlgeschlagen ('+u.error.message+')');continue}
       const r=await sb.from('lp_documents').insert({library_file_id:mailDocId(uid,f.name),file_name:f.name,category:cat,state:'in_supabase',storage_path:p,doc_date:when,modified_on:today(),size_bytes:bytes.length,notes:src.slice(0,300)}).select(DC).single();
-      if(r.error){log.push('«'+f.name+'»: '+r.error.message);continue}doc=r.data;S.docs.push(doc);log.push('«'+f.name+'» von '+from+' archiviert unter '+cat)}
-    if(pos||S.records.some(r=>r.source_key===key)||doc.record_id)continue;
+      if(r.error){log.push('«'+f.name+'»: '+r.error.message);continue}doc=r.data;S.docs.push(doc);log.push('«'+f.name+'» von '+from+' archiviert unter '+cat);
+      if(bank){try{log.push(await bankAuto(bytes,f.name))}catch(e){log.push('«'+f.name+'»: Kontoauszug nicht eingelesen ('+(e.message||e)+')')}}}
+    if(pos||bank||S.records.some(r=>r.source_key===key)||doc.record_id)continue;
     let g={amt:null,due:null};
     if(isPdf){try{await ensurePdf();g=invGuess(await pdfLines(await pdfjsLib.getDocument({data:bytes.slice()}).promise))}catch(e){console.warn(e)}}
     const looks=/rechnung|invoice|faktura|mahnung|zahlungserinnerung/i.test(d.subject+' '+f.name);

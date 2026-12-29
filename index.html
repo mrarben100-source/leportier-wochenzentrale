@@ -210,16 +210,16 @@ async function load(){
     if(r.error)fail(r.error);S.records=r.data||[];S.docs=d.data||[];S.members=[];S.tx=[];S.recurring=[];S.bal=[];S.balAG=[];S.changes=[];S.bx=[];return}
   if(bestOnly()){const r=await all(()=>sb.from('lp_records').select('*').order('created_at',{ascending:false}).order('id'));if(r.error)fail(r.error);S.records=r.data||[];S.members=[];S.tx=[];S.docs=[];S.bx=[];return}
   const q=[all(()=>sb.from('lp_records').select('*').order('due_date',{nullsFirst:false}).order('id')),sb.from('lp_recurring').select('*').order('next_due'),all(()=>sb.from('lp_documents').select(DC).order('file_name').order('library_file_id')),
-    all(()=>sb.from('lp_bank_tx').select('*').order('booking_date',{ascending:false}).order('id')),sb.from('lp_bank_balance').select('*').order('as_of',{ascending:false}).limit(12),
+    all(()=>sb.from('lp_bank_tx').select('*').order('booking_date',{ascending:false}).order('id')),sb.from('lp_bank_balance').select('*').order('as_of',{ascending:false}).order('created_at',{ascending:false}).limit(12),
     sb.from('lp_changes').select('*').order('changed_at',{ascending:false}).limit(150)];
   // alles gleichzeitig laden (früher nacheinander: Mitglieder, Kasse, Bexio warteten auf den Rest)
   const ex=[sb.from('lp_members').select('user_id,role,display_name,email,requested_at,push_anfrage,last_seen'),
     seeAll()?all(()=>sb.from('lp_kasse').select('*').order('datum',{ascending:false}).order('quelle')):null,
     seeAll()?all(()=>sb.from('lp_bexio').select('kind,bexio_id,data,synced_at').order('kind').order('bexio_id')):null,
-    seeAll()?sb.from('lp_raten').select('*').order('faellig'):null,seeAll()?sb.from('lp_berichte').select('*').eq('art','woche').order('periode',{ascending:false}).limit(1):null,seeAll()?fixLoad(1):null];
+    seeAll()?sb.from('lp_raten').select('*').order('faellig'):null,seeAll()?sb.from('lp_berichte').select('*').eq('art','woche').order('periode',{ascending:false}).limit(1):null,seeAll()?fixLoad(1):null,seeAll()?sb.from('lp_bank_avis').select('*').order('received_at',{ascending:false}).limit(150):null];
   const [r,x]=await Promise.all([Promise.all(q),Promise.all(ex)]);const e=r.find(x=>x.error);if(e)fail(e.error);
   [S.records,S.recurring,S.docs,S.tx,S.bal,S.changes]=r.map(x=>x.data||[]);S.balAG=S.bal.filter(b=>String(b.source).startsWith('[AG]'));S.bal=S.bal.filter(b=>!String(b.source).startsWith('[AG]'));
-  S.members=x[0].data||[];if(x[1])S.kasse=x[1].data||[];if(x[2])S.bx=x[2].data||[];S.raten=x[3]?.data||[];S.bericht=x[4]?.data?.[0]||null;
+  S.members=x[0].data||[];if(x[1])S.kasse=x[1].data||[];if(x[2])S.bx=x[2].data||[];S.raten=x[3]?.data||[];S.bericht=x[4]?.data?.[0]||null;S.avis=x[6]?.data||[];
 }
 async function refresh(){await load();route()}
 
@@ -1053,7 +1053,7 @@ function vFin(){
   <div class="bar"><input type="file" id="csv" accept=".xlsx,.xls,.csv,.pdf,text/csv,application/pdf"><button class="btn" onclick="importCsv()">Datei hochladen</button><a class="btn sec" style="text-decoration:none;padding:7px 12px;border:1px solid var(--acc);border-radius:8px;color:var(--acc)" href="#dokumente">PDF ins Archiv</a></div></div>`:''}
   <div class="card" style="margin-top:12px"><h2>Bericht</h2><div class="bar"><select id="ggrp"><option value="m"${f.grp==='m'?' selected':''}>pro Monat</option><option value="w"${f.grp==='w'?' selected':''}>pro Woche</option></select><button class="btn sec" onclick="print()">Drucken / PDF</button></div>
   ${Object.keys(g).length?`<div class="tw"><table><tr><th>Zeitraum</th><th class="r">Einnahmen</th><th class="r">Ausgaben</th><th class="r">Saldo</th><th class="r">Buchungen</th></tr>${Object.entries(g).sort((x,y)=>y[1].s.localeCompare(x[1].s)).map(([k,v])=>`<tr><td>${esc(k)}</td><td class="num r">${chf(v.in)}</td><td class="num r">${chf(v.out)}</td><td class="num r"><b>${chf(v.in-v.out)}</b></td><td class="r">${v.n}</td></tr>`).join('')}</table></div>`:'<p class="mut sm">Noch keine Bankbewegungen importiert.</p>'}</div>
-  ${liqBox()}${ratenBox()}
+  ${avisBox()}${liqBox()}${ratenBox()}
   ${persBox()}
   <div class="card" style="margin-top:12px"><h2>Bankbewegungen</h2><p class="sm mut">Summe aller importierten Buchungen: GmbH ${chf(sal('GmbH'))}, AG (PMH Prime Management +) ${chf(sal('AG'))}. ${nint} Buchungen sind als interne Transfers zwischen AG und GmbH markiert und zählen nicht zu Einnahmen und Ausgaben.</p><div class="bar"><select id="gk"><option value="GmbH"${f.konto==='GmbH'?' selected':''}>Konto GmbH</option><option value="AG"${f.konto==='AG'?' selected':''}>Konto AG</option><option value=""${f.konto===''?' selected':''}>Beide Konten</option></select><input type="date" id="gfrom" value="${f.from}"> bis <input type="date" id="gto" value="${f.to}"><input id="gq" placeholder="Suchen…" value="${esc(f.q)}"><select id="grv">${opts(RV,f.rv,'Alle ohne Duplikate')}</select></div>
   <div class="tw"><table><tr><th>Datum</th><th>Text</th><th class="r">Betrag</th><th>Kategorie</th><th>Art</th><th>Zuordnung</th><th>Prüfung</th></tr>
@@ -1081,6 +1081,14 @@ function liqPlan(){const t=today(),b=S.bal[0];if(!b)return null;const ab=addDays
     const rf=rech.filter(r=>inW(r.due_date)),ra=rat.filter(r=>inW(r.faellig)),sr=rf.reduce((a,r)=>a+ +r.amount_chf,0),sa=ra.reduce((a,r)=>a+ +r.betrag,0);
     saldo+=ein-aus-sr-sa;W.push({von,bis,ein,aus,sr,sa,saldo,rf,ra})}
   return {b,ein,aus,fixW,W,ohneDatum:S.records.filter(r=>r.category==='zahlung'&&open(r)&&!isKR(r)&&r.amount_chf!=null&&!r.due_date)}}
+/* Valiant-Mails (Gutschrift/Belastung + neuer Saldo, ohne Gegenpartei): Bewegungen seit dem letzten eingelesenen Auszug */
+function avisBox(){const A=(S.avis||[]).filter(a=>!/\bAG\b/.test(a.konto)||/GmbH/i.test(a.konto));if(!A.length)return '';
+  const lz=S.tx.filter(t=>konto(t)==='GmbH'&&t.review_state!=='duplikat').reduce((m,t)=>t.booking_date>m?t.booking_date:m,''),N=A.filter(a=>a.as_of>lz);
+  const ein=N.filter(a=>+a.amount_chf>0).reduce((s,a)=>s+ +a.amount_chf,0),aus=N.filter(a=>+a.amount_chf<0).reduce((s,a)=>s+ +a.amount_chf,0),z=new Date(A[0].received_at);
+  return `<div class="card" style="margin-top:12px"><h2>Bank-Mails seit dem letzten Auszug${lz?' ('+fd(lz)+')':''}</h2>
+  <p class="sm mut">Valiant schickt bei jeder Bewegung eine Mail an contact@. Die Wochenzentrale liest sie alle 15 Minuten und setzt daraus den Kontostand. Letzte Meldung: ${z.toLocaleString('de-CH',{timeZone:'Europe/Zurich',dateStyle:'short',timeStyle:'short'})}, Saldo <b>${chf(A[0].saldo_chf)}</b>. Die Mails nennen keinen Empfänger oder Absender – den sieht man erst, wenn der Kontoauszug (PDF) eingelesen ist.</p>
+  ${N.length?`<div class="tw"><table><tr><th>Datum</th><th>Art</th><th class="r">Betrag</th><th class="r">Saldo danach</th></tr>${N.map(a=>`<tr><td class="num">${new Date(a.received_at).toLocaleString('de-CH',{timeZone:'Europe/Zurich',dateStyle:'short',timeStyle:'short'})}</td><td>${a.art==='gutschrift'?'<span style="color:var(--grn)">Gutschrift</span>':'Belastung'}</td><td class="num r" style="color:${+a.amount_chf>0?'var(--grn)':'inherit'}">${chf(a.amount_chf)}</td><td class="num r">${a.saldo_chf!=null?chf(a.saldo_chf):''}</td></tr>`).join('')}
+  <tr><td colspan="2"><b>${N.length} Bewegungen</b></td><td class="num r"><b>${chf(ein+aus)}</b><div class="sm mut">+${chf(ein)} / ${chf(aus)}</div></td><td></td></tr></table></div>`:'<p class="sm mut">Keine neuen Bewegungen seit dem letzten Auszug.</p>'}</div>`}
 function liqBox(){const P=liqPlan();if(!P)return '';const min=Math.min(...P.W.map(w=>w.saldo)),mx=Math.max(1,...P.W.map(w=>Math.abs(w.saldo)));
   return `<div class="card" style="margin-top:12px"><h2>Liquiditätsvorschau 8 Wochen</h2>
   <div class="tw"><table><tr><th>Woche</th><th class="r">Einnahmen (Ø)</th><th class="r">Laufende Ausgaben (Ø)</th><th class="r">Fällige Rechnungen</th><th class="r">Raten</th><th class="r">Kontostand Ende</th><th style="width:120px"></th></tr>

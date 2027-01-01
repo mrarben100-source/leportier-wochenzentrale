@@ -17,9 +17,9 @@ Deno.serve(async (req) => {
     if (b.action === "ma") {
       const ma = (await g(`mitarbeiter?id=eq.${+b.id}&select=*`))[0];
       if (!ma) return json({ error: "nicht gefunden" }, 404);
-      const vn = String(ma.vorname || "").toLowerCase().trim();
+      const vn = String(ma.vorname || "").toLowerCase().trim(), alias = (b.alias || []).map((x: string) => String(x).toLowerCase().trim());
       const st = (await g(`stamps?datum=gte.${b.von}&datum=lte.${b.bis}&select=id,name,datum,in_time,out_time,pause_min&order=datum`)) as any[];
-      const mine = st.filter((s) => { const n = String(s.name || "").toLowerCase().trim(); return n === vn || n === vn.split(/\s+/)[0]; });
+      const mine = st.filter((s) => { const n = String(s.name || "").toLowerCase().trim(); return n === vn || n === vn.split(/\s+/)[0] || alias.includes(n); });
       const { data: mb } = await sb.from("lp_ma_bank").select("email").eq("ma_id", ma.id).maybeSingle();
       const { iban: _i, ...rest } = ma;
       return json({ ma: { ...rest, email_zentrale: mb?.email || null, hat_iban: !!_i }, stamps: mine, namen: [...new Set(st.map((s) => s.name))] });
